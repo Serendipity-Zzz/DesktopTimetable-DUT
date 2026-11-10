@@ -100,6 +100,28 @@ public sealed class BallTransitionTests
         finally{surface.Stop();surface.Layer.Close();}
     });
     [Fact]
+    public void TodayBadgeIsExcludedFromNativeDragHandleAtSupportedScales()=>Sta(()=>
+    {
+        var layer=new DesktopLayer("今日按钮命中验证",new System.Windows.Controls.Border()){DragEnabled=true};
+        var captures=0;layer.CaptureChanged+=value=>{if(value)captures++;};
+        try
+        {
+            layer.Ensure();
+            var dpi=NativeMethods.GetDpiForWindow(layer.Handle)/96d;
+            foreach(var scale in new[]{0.6,0.8,1.0,1.2})
+            {
+                layer.ContentScale=scale;
+                nint Point(double x)=>(nint)(((int)(18*dpi*scale)<<16)|(int)(x*dpi*scale));
+                var before=captures;
+                SendMessage(layer.Handle,0x201,1,Point(240));SendMessage(layer.Handle,0x202,0,Point(240));
+                Assert.Equal(before,captures);
+                SendMessage(layer.Handle,0x201,1,Point(400));SendMessage(layer.Handle,0x202,0,Point(400));
+                Assert.Equal(before+1,captures);
+            }
+        }
+        finally{layer.Close();}
+    });
+    [Fact]
     public void NativeRapidClickSequenceDispatchesBothOrbIntentsWithoutWaiting()=>Sta(()=>
     {
         var orb=new DesktopLayer("双击消息验证",new System.Windows.Controls.Border()){IsBall=true};

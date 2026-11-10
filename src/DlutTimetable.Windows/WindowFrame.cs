@@ -9,17 +9,24 @@ namespace DlutTimetable.Windows;
 
 public static class WindowFrame
 {
+    // The deployed icon is immutable for this process. Decode its size variants
+    // once; frozen frames can be shared by windows on any UI dispatcher.
+    private static readonly Lazy<BitmapFrame?> applicationIcon=new(LoadIcon);
+    private static BitmapFrame? LoadIcon()
+    {
+        var path=Path.Combine(AppContext.BaseDirectory,"Assets","DlutTimetable.ico");
+        if(!File.Exists(path))return null;
+        using var stream=File.OpenRead(path);
+        var decoder=new IconBitmapDecoder(stream,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
+        foreach(var frame in decoder.Frames)frame.Freeze();
+        return decoder.Frames[0];
+    }
     public static void Apply(Window window)
     {
         ArgumentNullException.ThrowIfNull(window);
         if (window.Content is not UIElement content) return;
 
-        var iconPath=Path.Combine(AppContext.BaseDirectory,"Assets","DlutTimetable.ico");
-        if(File.Exists(iconPath))
-        {
-            using var iconStream=File.OpenRead(iconPath);
-            window.Icon=new IconBitmapDecoder(iconStream,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames[0];
-        }
+        if(applicationIcon.Value is {} icon)window.Icon=icon;
 
         window.Content = null;
         window.WindowStyle = WindowStyle.None;

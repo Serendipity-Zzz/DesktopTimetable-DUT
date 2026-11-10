@@ -9,10 +9,19 @@ namespace DlutTimetable.Desktop;
 
 internal static class SettingsChrome
 {
+    // Templates contain only presentation rules, never a Window or session.
+    // Keep one set per UI thread instead of rebuilding it on every settings open.
+    [ThreadStatic] private static ResourceDictionary? sharedStyles;
     private static Brush Ink(string hex){var brush=(SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;brush.Freeze();return brush;}
     public static void Apply(Window window)
     {
         window.Background=Ink("#F4F4F6");window.Foreground=Ink("#232327");window.FontFamily=new("Segoe UI, Microsoft YaHei UI");
+        var styles=sharedStyles??=CreateStyles();
+        foreach(System.Collections.DictionaryEntry item in styles)window.Resources.Add(item.Key,item.Value);
+    }
+    private static ResourceDictionary CreateStyles()
+    {
+        var resources=new ResourceDictionary();
         var tabs=new Style(typeof(TabControl));
         tabs.Setters.Add(new Setter(TabControl.TabStripPlacementProperty,Dock.Left));
         var items=new FrameworkElementFactory(typeof(StackPanel));items.SetValue(StackPanel.OrientationProperty,Orientation.Vertical);
@@ -23,7 +32,7 @@ internal static class SettingsChrome
         var sheet=new FrameworkElementFactory(typeof(Border));sheet.SetValue(Border.CornerRadiusProperty,new CornerRadius(12));
         sheet.SetValue(Border.BackgroundProperty,Brushes.White);sheet.SetValue(Border.BorderBrushProperty,Ink("#E5E5E9"));sheet.SetValue(Border.BorderThicknessProperty,new Thickness(0.7));
         var page=new FrameworkElementFactory(typeof(ContentPresenter));page.Name="PART_SelectedContentHost";page.SetBinding(ContentPresenter.ContentProperty,new Binding(nameof(TabControl.SelectedContent)){RelativeSource=new(RelativeSourceMode.TemplatedParent)});sheet.AppendChild(page);root.AppendChild(sheet);
-        tabs.Setters.Add(new Setter(Control.TemplateProperty,new ControlTemplate(typeof(TabControl)){VisualTree=root}));window.Resources.Add(typeof(TabControl),tabs);
+        tabs.Setters.Add(new Setter(Control.TemplateProperty,new ControlTemplate(typeof(TabControl)){VisualTree=root}));resources.Add(typeof(TabControl),tabs);
 
         var tab=new Style(typeof(TabItem));tab.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty,HorizontalAlignment.Left));
         var row=new FrameworkElementFactory(typeof(Border));row.Name="Row";row.SetValue(Border.CornerRadiusProperty,new CornerRadius(7));
@@ -32,7 +41,7 @@ internal static class SettingsChrome
         var rowTemplate=new ControlTemplate(typeof(TabItem)){VisualTree=row};
         var selected=new Trigger{Property=TabItem.IsSelectedProperty,Value=true};selected.Setters.Add(new Setter(Border.BackgroundProperty,Ink("#E0EAFB"),"Row"));
         selected.Setters.Add(new Setter(System.Windows.Documents.TextElement.ForegroundProperty,Ink("#245CA6"),"Caption"));rowTemplate.Triggers.Add(selected);
-        tab.Setters.Add(new Setter(Control.TemplateProperty,rowTemplate));window.Resources.Add(typeof(TabItem),tab);
+        tab.Setters.Add(new Setter(Control.TemplateProperty,rowTemplate));resources.Add(typeof(TabItem),tab);
 
         var button=new Style(typeof(Button));button.Setters.Add(new Setter(Control.BackgroundProperty,Ink("#F5F5F7")));
         button.Setters.Add(new Setter(Control.BorderBrushProperty,Ink("#DEDEE3")));button.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(0.7)));
@@ -43,11 +52,11 @@ internal static class SettingsChrome
         var buttonTemplate=new ControlTemplate(typeof(Button)){VisualTree=body};
         var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Border.BackgroundProperty,Ink("#EDEDF1"),"Body"));buttonTemplate.Triggers.Add(hover);
         var pressed=new Trigger{Property=ButtonBase.IsPressedProperty,Value=true};pressed.Setters.Add(new Setter(Border.BackgroundProperty,Ink("#DCE7FA"),"Body"));buttonTemplate.Triggers.Add(pressed);
-        button.Setters.Add(new Setter(Control.TemplateProperty,buttonTemplate));window.Resources.Add(typeof(Button),button);
+        button.Setters.Add(new Setter(Control.TemplateProperty,buttonTemplate));resources.Add(typeof(Button),button);
 
         var combo=new Style(typeof(ComboBox));combo.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(8,5,8,5)));
         combo.Setters.Add(new Setter(Control.BorderBrushProperty,Ink("#DADAE0")));combo.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(0.7)));
-        combo.Setters.Add(new Setter(Control.TemplateProperty,ComboTemplate()));window.Resources.Add(typeof(ComboBox),combo);
+        combo.Setters.Add(new Setter(Control.TemplateProperty,ComboTemplate()));resources.Add(typeof(ComboBox),combo);
 
         var toggle=new Style(typeof(CheckBox));
         var line=new FrameworkElementFactory(typeof(DockPanel));line.SetValue(DockPanel.LastChildFillProperty,true);
@@ -60,7 +69,9 @@ internal static class SettingsChrome
         var toggleTemplate=new ControlTemplate(typeof(CheckBox)){VisualTree=line};
         var on=new Trigger{Property=ToggleButton.IsCheckedProperty,Value=true};on.Setters.Add(new Setter(Border.BackgroundProperty,Ink("#448AF2"),"Track"));on.Setters.Add(new Setter(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Right,"Knob"));toggleTemplate.Triggers.Add(on);
         var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.45));toggleTemplate.Triggers.Add(disabled);
-        toggle.Setters.Add(new Setter(Control.TemplateProperty,toggleTemplate));window.Resources.Add(typeof(CheckBox),toggle);
+        toggle.Setters.Add(new Setter(Control.TemplateProperty,toggleTemplate));resources.Add(typeof(CheckBox),toggle);
+        foreach(Style style in resources.Values)style.Seal();
+        return resources;
     }
     private static ControlTemplate ComboTemplate()
     {

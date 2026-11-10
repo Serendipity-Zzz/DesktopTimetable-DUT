@@ -100,8 +100,8 @@ internal sealed class DesktopLayer : Window
             var localY = (short)(((long)lparam >> 16) & 0xFFFF);
             var dpi = NativeMethods.GetDpiForWindow(hwnd) / 96d;
             GestureTrace?.Invoke(FormattableString.Invariant($"PRESS local={localX},{localY} scale={ContentScale:F3} dpi={dpi:F3} enabled={DragEnabled}"));
-            // Header arrows and all four command slots are excluded from the drag handle.
-            if (!IsBall && nativeCommand is null && (localY > 36 * dpi * ContentScale || localX < 190 * dpi * ContentScale || localX > 510 * dpi * ContentScale)) return 0;
+            // Header navigation, Today and all four command slots are excluded from the drag handle.
+            if (!IsBall && nativeCommand is null && (localY > 36 * dpi * ContentScale || localX <= TimetableView.TodayButtonBounds.Right * dpi * ContentScale || localX > 510 * dpi * ContentScale)) return 0;
             NativeMethods.GetWindowRect(hwnd, out pressBounds);
             // Preserve the button-down message position. The live cursor may already have moved
             // while WPF was processing layout or a material update before dispatching this message.

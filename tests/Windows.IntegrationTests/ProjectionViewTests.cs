@@ -2,6 +2,8 @@ using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using DlutTimetable.Domain;
@@ -31,6 +33,87 @@ public sealed class ProjectionViewTests
         if(error is not null)ExceptionDispatchInfo.Capture(error).Throw();
     }
     private static CurrentDataset Source()=>DatasetJson.Parse(File.ReadAllBytes(Path.Combine(Root(),"fixtures/dlut/synthetic-term.json"))).Value;
+    [Fact]
+    public void StartupUsesCurrentShanghaiWeekAndManualBrowsingLastsUntilNextWeek()=>Sta(()=>
+    {
+        var clock=new Clock(new(2026,9,6,15,59,0,TimeSpan.Zero));
+        var view=new TimetableView(clock);view.SetDataset(ValidatedDataset.Create(Source()));
+        Assert.Equal(1,view.Week);
+        view.SetWeek(5);view.RefreshClock();Assert.Equal(5,view.Week);
+        var saved=new List<int>();view.WeekChanged+=saved.Add;
+        clock.Now=new(2026,9,6,16,0,0,TimeSpan.Zero);view.RefreshClock();
+        Assert.Equal(2,view.Week);Assert.Equal([2],saved);
+        view.RefreshClock();Assert.Equal([2],saved);
+    });
+    [Fact]
+    public void ClockRefreshCatchesSleepAndBackwardsClockChanges()=>Sta(()=>
+    {
+        var clock=new Clock(new(2026,9,1,8,0,0,TimeSpan.FromHours(8)));
+        var source=Source();
+        var meeting=source.Meetings[0] with{Weeks=[4]};
+        var view=new TimetableView(clock);view.SetDataset(ValidatedDataset.Create(source with{Meetings=[meeting]}));
+        clock.Now=clock.Now.AddDays(21);view.RefreshClock();
+        Assert.Equal(4,view.Week);Assert.Contains("本周有课",AutomationProperties.GetItemStatus(view));
+        clock.Now=clock.Now.AddDays(-14);view.RefreshClock();
+        Assert.Equal(2,view.Week);Assert.Contains("本周无课",AutomationProperties.GetItemStatus(view));
+    });
+    [Fact]
+    public void CurrentWeekUsesLocalCalendarAndClampsOutsideTerm()=>Sta(()=>
+    {
+        var source=Source();var clock=new Clock(new(2026,9,8,8,0,0,TimeSpan.FromHours(8)));
+        var calendar=new CalendarAdjustment(source.AccountId,source.Term.Id,source.Term.FirstTeachingMonday.AddDays(-7),source.Term.WeekCount,source.Periods);
+        var view=new TimetableView(clock);view.SetDataset(ValidatedDataset.Create(source),calendar:calendar);
+        Assert.Equal(3,view.Week);
+        clock.Now=new(2026,8,1,8,0,0,TimeSpan.FromHours(8));view.ReturnToCurrentWeek();
+        Assert.Equal(1,view.Week);Assert.Contains("今日不在学期内",AutomationProperties.GetItemStatus(view));
+        clock.Now=new(2027,2,1,8,0,0,TimeSpan.FromHours(8));view.RefreshClock();
+        Assert.Equal(source.Term.WeekCount,view.Week);
+        view.SetDataset(null);view.RefreshClock();view.ReturnToCurrentWeek();
+        Assert.Equal("尚无课表",AutomationProperties.GetName(view));
+    });
+    [Fact]
+    public void AccessibleTodayActionReturnsImmediatelyAndHonorsInteractionState()=>Sta(()=>
+    {
+        var clock=new Clock(new(2026,11,10,8,0,0,TimeSpan.FromHours(8)));
+        var view=new TimetableView(clock);view.SetDataset(ValidatedDataset.Create(Source()),2);
+        var peer=UIElementAutomationPeer.CreatePeerForElement(view)!;
+        var action=Assert.IsAssignableFrom<IInvokeProvider>(peer.GetPattern(PatternInterface.Invoke));
+        Assert.Throws<InvalidOperationException>(()=>action.Invoke());
+        view.Interactive=true;var saved=new List<int>();view.WeekChanged+=saved.Add;
+        action.Invoke();Assert.Equal(11,view.Week);Assert.Equal([11],saved);
+        action.Invoke();Assert.Equal([11],saved);
+        view.IsEnabled=false;Assert.Throws<ElementNotEnabledException>(()=>action.Invoke());
+    });
+    [Fact]
+    public void AccessibleWeekSelectionHonorsLockAndTermBounds()=>Sta(()=>
+    {
+        var view=new TimetableView();view.SetDataset(ValidatedDataset.Create(Source()),1);
+        var peer=UIElementAutomationPeer.CreatePeerForElement(view)!;
+        var range=Assert.IsAssignableFrom<IRangeValueProvider>(peer.GetPattern(PatternInterface.RangeValue));
+        Assert.True(range.IsReadOnly);Assert.Throws<InvalidOperationException>(()=>range.SetValue(2));
+        view.Interactive=true;range.SetValue(2);Assert.Equal(2,view.Week);
+        Assert.Equal(2,range.Value);Assert.False(range.IsReadOnly);
+        Assert.Throws<ArgumentOutOfRangeException>(()=>range.SetValue(1.5));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>range.SetValue(double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>range.SetValue(range.Maximum+1));
+        view.IsEnabled=false;Assert.Throws<ElementNotEnabledException>(()=>range.SetValue(1));
+        view.IsEnabled=true;view.SetDataset(null);Assert.True(range.IsReadOnly);
+    });
+    [Fact]
+    public void ClampedWeekClicksDoNotSaveAgainButStillRefreshTodaysStatus()=>Sta(()=>
+    {
+        var source=Source();var meeting=source.Meetings[0] with{Weekday=2,Weeks=[1],PeriodStart=1,PeriodEnd=2};
+        var start=new DateTimeOffset(new DateTime(2026,9,1).Add(source.Periods[0].Start.ToTimeSpan()),TimeSpan.FromHours(8));
+        var clock=new Clock(start.AddMinutes(-1));var view=new TimetableView(clock);
+        view.SetDataset(ValidatedDataset.Create(source with{Meetings=[meeting]}),1);
+        var saved=new List<int>();view.WeekChanged+=saved.Add;
+        Assert.Contains("下一节",AutomationProperties.GetItemStatus(view));
+        clock.Now=start;view.SetWeek(0);view.SetWeek(1);
+        Assert.Empty(saved);Assert.Equal(1,view.Week);
+        Assert.Contains("进行中",AutomationProperties.GetItemStatus(view));
+        view.SetWeek(int.MaxValue);view.SetWeek(int.MaxValue);
+        Assert.Equal([source.Term.WeekCount],saved);
+    });
     [Fact]
     public void MinuteRefreshPreservesDrawingUntilCourseBoundaryOrDateChanges()=>Sta(()=>
     {

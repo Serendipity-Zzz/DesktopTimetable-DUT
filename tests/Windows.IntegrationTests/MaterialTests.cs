@@ -54,6 +54,41 @@ public sealed class MaterialTests
         dispatcher.InvokeShutdown();
     });
     private static DisplayLayout Display() => new("synthetic-monitor",new(0,0,1920,1080),1.5,0,0,2880,1620,true);
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PowerSavingReleasesGlassAndUsesAnOpaqueFallbackWithoutChangingPreferences(bool dark)=>Sta(()=>
+    {
+        var saving=false;var shows=0;var releases=0;var view=new TimetableView();
+        using var controller=new MaterialController(view,_=>throw new IOException("Unexpected wallpaper read"),
+            (_,_)=>throw new IOException("Unexpected wallpaper decode"),()=>true,()=>false,()=>saving);
+        controller.UseLiveBackdrop((_,_)=>shows++,()=>releases++);
+        var preference=new MaterialParameters(MaterialKind.LiquidEdge,Dark:dark,ForegroundTransparency:.3);
+        controller.Configure(preference);controller.Request(Display(),Key().PhysicalViewport,1);
+        Assert.True(view.HasLiveBackdrop);var before=releases;
+        saving=true;controller.Request(Display(),Key().PhysicalViewport,1);
+        Assert.False(view.HasLiveBackdrop);Assert.False(view.HasMaterial);Assert.True(releases>before);
+        Assert.Equal(0,controller.CacheBytes);Assert.Contains("节电",controller.Status);
+        view.Measure(new(780,468));view.Arrange(new(0,0,780,468));view.UpdateLayout();
+        var bitmap=new RenderTargetBitmap(780,468,96,96,PixelFormats.Pbgra32);bitmap.Render(view);
+        var pixel=new byte[4];bitmap.CopyPixels(new Int32Rect(400,150,1,1),pixel,4,0);
+        Assert.Equal(255,pixel[3]);Assert.Equal(dark?(byte)36:(byte)246,pixel[0]);
+        Assert.Equal(preference,controller.Parameters);Assert.Equal(1,shows);
+        saving=false;controller.Request(Display(),Key().PhysicalViewport,1);
+        Assert.True(view.HasLiveBackdrop);Assert.Equal(2,shows);Assert.Equal(preference,controller.Parameters);
+    });
+
+    [Fact]
+    public void PowerSavingCancelsPendingWallpaperWork()=>StaAsync(async ()=>
+    {
+        var saving=false;var decodes=0;var view=new TimetableView();
+        using var controller=new MaterialController(view,_=>Descriptor(),(_,_)=>{decodes++;return Pixels();},
+            ()=>true,()=>false,()=>saving);
+        controller.Request(Display(),Key().PhysicalViewport,1);
+        saving=true;controller.Request(Display(),Key().PhysicalViewport,1);
+        await controller.RenderingCompletion;
+        Assert.Equal(0,decodes);Assert.False(view.HasMaterial);Assert.Equal(0,controller.CacheBytes);
+    });
     [Fact]
     public void SystemContrastReleasesLiveGlassAndRestoresTheUsersTransparencyWhenDisabled()=>Sta(()=>
     {

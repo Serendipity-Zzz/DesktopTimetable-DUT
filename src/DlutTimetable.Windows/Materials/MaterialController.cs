@@ -20,6 +20,7 @@ public sealed class MaterialController : IDisposable
     private readonly Func<WallpaperDescriptor,CancellationToken,WallpaperPixels> decode;
     private readonly Func<bool> transparencyAllowed;
     private readonly Func<bool> highContrast;
+    private readonly Func<bool> powerSaving;
     private Action<DipRect,MaterialParameters>? showLive;
     private Action? releaseLive;
     private Func<RefractionStatistics>? refractionState;
@@ -46,11 +47,12 @@ public sealed class MaterialController : IDisposable
     public event Action<string, long, double, double>? ValidatedFrame;
     public MaterialController(TimetableView view, Func<DisplayLayout,WallpaperDescriptor>? resolve = null,
         Func<WallpaperDescriptor,CancellationToken,WallpaperPixels>? decode = null, Func<bool>? transparencyAllowed = null,
-        Func<bool>? highContrast = null)
+        Func<bool>? highContrast = null, Func<bool>? powerSaving = null)
     {
         this.view = view; this.resolve = resolve ?? WallpaperSource.Resolve; this.decode = decode ?? WallpaperSource.Decode;
         this.transparencyAllowed = transparencyAllowed ?? (() => !SystemParameters.HighContrast && TransparencyEnabled());
         this.highContrast=highContrast??(()=>SystemParameters.HighContrast);
+        this.powerSaving=powerSaving??(()=>false);
     }
     public void Configure(MaterialParameters value)
     {
@@ -73,6 +75,7 @@ public sealed class MaterialController : IDisposable
         view.SetMaterialViewport(physicalViewport);
         if(contrast){Release();SetStatus("系统高对比度 · 使用系统配色实色回退");return;}
         if (Parameters.Kind == MaterialKind.Solid) { Release(); SetStatus("实色材质"); return; }
+        if (powerSaving()) { Release(); SetStatus("系统节电模式 · 使用可读实色回退"); return; }
         try
         {
             if (!transparencyAllowed())

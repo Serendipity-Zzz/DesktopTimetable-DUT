@@ -252,6 +252,7 @@ internal sealed class DesktopSession
     private readonly string? validationLog;
     private ValidatedDataset? dataset;
     private Task operation = Task.CompletedTask, pendingSave = Task.CompletedTask;
+    private bool settingsWriteFailed;
     private bool exiting;
     public WindowStateController Scene { get; }
     public string Status { get; private set; } = "离线模式。可导入课表，查看当前缓存。";
@@ -371,7 +372,7 @@ internal sealed class DesktopSession
         try { session.dataset = await store.ReadAsync(); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException or JsonException or DatasetValidationException)
         { session.cacheReadable=false;session.ReportFailure(DiagnosticCode.DatabaseReadFailed,"缓存无法读取，已进入只读恢复；原数据库保留，可导出诊断或修复文件后重新读取。"); }
-        session.UpdateTimetable(session.settings.LastSelectedWeek);
+        session.UpdateTimetable();
         session.host.Show();
         if (demo) { await session.LoadDemoAsync(); _ = session.TraceRenderingAsync(); }
         else if (session.dataset is null && !background) session.OpenSettings();
@@ -405,13 +406,17 @@ internal sealed class DesktopSession
         }
         if (!stable || exiting) return;
         if(diagnosticState!=state.State){diagnosticState=state.State;diagnostics.Record(DiagnosticCode.SceneChanged,state:state.State);}
-        settings = settings with
+        var updated = settings with
         {
             State = state.State, X = state.Expanded.TopLeft.X, Y = state.Expanded.TopLeft.Y, Scale = state.Expanded.Scale,
             BallX = state.BallCenter.X, BallY = state.BallCenter.Y, EdgeDirection = state.Edge, EdgeOffset = state.EdgeOffset,
             EdgeLevel = state.EdgeLevel, StripThickness = state.StripThickness, StripLength = state.StripLength,
             DisplayId = host.DisplayId, BallDisplayId = host.BallDisplayId
         };
+        // Reapplying an unchanged stable layout does not need an atomic rewrite,
+        // unless the last attempt to persist settings failed.
+        if(updated==settings && !settingsWriteFailed)return;
+        settings=updated;
         pendingSave = SaveSettingsAsync();
     }
     private async Task SaveSettingsAsync()
@@ -422,9 +427,10 @@ internal sealed class DesktopSession
         {
             var snapshot = settings;
             await Task.Run(() => settingsStore.SaveAsync(snapshot));
+            settingsWriteFailed=false;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
-        { ReportFailure(DiagnosticCode.SettingsWriteFailed,"设置保存失败，请检查数据目录是否可写。"); }
+        { settingsWriteFailed=true;ReportFailure(DiagnosticCode.SettingsWriteFailed,"设置保存失败，请检查数据目录是否可写。"); }
         finally { settingsWriter.Release(); }
     }
     private void ExternalCommand(AppCommand command)
@@ -441,7 +447,13 @@ internal sealed class DesktopSession
             case AppCommandKind.ExitApplication: _ = ExitAsync(); break;
         }
     }
-    private void UpdatePopupState() => Scene.SetSettingsOpen(settingsWindow is not null || details.Count > 0, host.PointerInside());
+    private void UpdatePopupState()
+    {
+        Scene.SetSettingsOpen(settingsWindow is not null || details.Count > 0, host.PointerInside());
+        // Popup events are transient (not stable layout updates). They still
+        // provide a user action on which to retry a previously failed save.
+        if(!exiting && settingsWriteFailed && pendingSave.IsCompleted)pendingSave=SaveSettingsAsync();
+    }
     private void OpenSettings()
     {
         if (exiting) return;

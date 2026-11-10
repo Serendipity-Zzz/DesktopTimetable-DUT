@@ -23,8 +23,10 @@ public sealed class NativeHostGroup : IDisposable
     private readonly HwndSource observer;
     private static int CurrentSession(){using var process=System.Diagnostics.Process.GetCurrentProcess();return process.SessionId;}
     private readonly PresentationAvailability availability=new(CurrentSession());
+    private readonly NativePowerSaving powerSaving=new();
     internal nint ObserverHandle=>observer.Handle;
     internal bool SessionNotificationsRegistered {get;private set;}
+    internal bool PowerSavingNotificationsRegistered=>powerSaving.Registered;
     internal bool PresentationPaused=>availability.Paused;
     private readonly DesktopShellPlacement shellPlacement;
     private DesktopLayer panel = null!, strip = null!, ball = null!;
@@ -62,7 +64,7 @@ public sealed class NativeHostGroup : IDisposable
         shellPlacement = new(QueuePlacement);
         view = new TimetableView();
         view.ChromeChanged+=()=> {foreach(var layer in buttons)CommandChrome.Update((ButtonBase)layer.Content,view.ChromeForeground,view.ForegroundOpacity);};
-        Material = new(view);
+        Material = new(view,powerSaving:()=>powerSaving.Enabled);
         liquidEdge=new(null,controlledSource,controlledProcess);
         liquidEdge.Failed+=()=>Material.ReportRefractionFailure();
         liquidEdge.Changed+=()=>Material.UpdateRefractionStatus();
@@ -80,6 +82,7 @@ public sealed class NativeHostGroup : IDisposable
             { Width = 0, Height = 0, WindowStyle = 0, ExtendedWindowStyle = 0x80 });
         observer.AddHook(Observe);
         EnsureSessionNotifications();
+        powerSaving.Register(observer.Handle);
         scene.SetPresentationPaused(availability.Paused);
         scene.Changed += OnScene;
     }
@@ -234,6 +237,11 @@ public sealed class NativeHostGroup : IDisposable
     private nint Observe(nint hwnd, int message, nint wparam, nint lparam, ref bool handled)
     {
         if(disposed)return 0;
+        if(powerSaving.Observe(message,wparam,lparam))
+        {
+            Material.InvalidateSource();
+            QueuePlacement();
+        }
         if(availability.Observe(message,wparam,lparam))
         {
             scene.SetPresentationPaused(availability.Paused);
@@ -243,6 +251,7 @@ public sealed class NativeHostGroup : IDisposable
         if(message==0x218){handled=true;return 1;}
         if(message==0x1A || message==0x7E)MotionDiagnostic?.Invoke($"SYSTEM_MESSAGE observer kind={message:X} value={wparam}");
         if(!SessionNotificationsRegistered && message==0x1A)EnsureSessionNotifications();
+        if(!powerSaving.Registered && message==0x1A)powerSaving.Register(observer.Handle);
         if (message == 0x1A || message == 0x7E) Material.InvalidateSource();
         if (message == NativeMethods.RegisterWindowMessage("TaskbarCreated") || message == 0x7E || message == 0x1A) QueueRecovery();
         return 0;
@@ -537,6 +546,7 @@ public sealed class NativeHostGroup : IDisposable
         foreach (var window in all) if (!window.IsClosed) window.Close();
         all.Clear();
         if(SessionNotificationsRegistered){WTSUnRegisterSessionNotification(observer.Handle);SessionNotificationsRegistered=false;}
+        powerSaving.Dispose();
         observer.RemoveHook(Observe); observer.Dispose();
     }
     [System.Runtime.InteropServices.DllImport("wtsapi32.dll",SetLastError=true)]

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Input;
 using System.Windows.Media;
 using DlutTimetable.Domain;
@@ -55,6 +56,8 @@ public sealed class TimetableView : FrameworkElement
     private Term? DisplayTerm=>dataset is null?null:calendar?.Term(dataset.Value.Term)??dataset.Value.Term;
     private readonly TimeProvider clock;
     private DateTimeOffset projectionInstant;
+    private int currentTeachingWeek;
+    internal static readonly Rect TodayButtonBounds = new(190, 8, 108, 22);
     private WeekProjection? weekProjection;
     private TodayProjection? todayProjection;
     private bool interactive;
@@ -100,14 +103,41 @@ public sealed class TimetableView : FrameworkElement
         dc.PushClip(new RectangleGeometry(new(0,0,780,468),18,18));
         dc.DrawImage(material.Bitmap, MaterialRect()); dc.Pop();
     }
-    protected override AutomationPeer OnCreateAutomationPeer() => new FrameworkElementAutomationPeer(this);
+    protected override AutomationPeer OnCreateAutomationPeer() => new TimetableAutomationPeer(this);
+    private sealed class TimetableAutomationPeer(TimetableView view):FrameworkElementAutomationPeer(view),IRangeValueProvider,IInvokeProvider
+    {
+        public override object? GetPattern(PatternInterface pattern)=>pattern is PatternInterface.RangeValue or PatternInterface.Invoke?this:base.GetPattern(pattern);
+        public void Invoke()
+        {
+            if(!view.IsEnabled)throw new ElementNotEnabledException();
+            if(IsReadOnly)throw new InvalidOperationException("Timetable is not interactive.");
+            view.ReturnToCurrentWeek();
+        }
+        public bool IsReadOnly=>!view.Interactive || view.dataset is null;
+        public double Value=>view.Week;
+        public double Minimum=>1;
+        public double Maximum=>view.DisplayTerm?.WeekCount??1;
+        public double SmallChange=>1;
+        public double LargeChange=>1;
+        public void SetValue(double value)
+        {
+            if(!view.IsEnabled)throw new ElementNotEnabledException();
+            if(IsReadOnly)throw new InvalidOperationException("Timetable is not interactive.");
+            if(!double.IsFinite(value) || value!=Math.Truncate(value) || value<Minimum || value>Maximum)throw new ArgumentOutOfRangeException(nameof(value));
+            view.SetWeek((int)value);
+        }
+    }
     public void SetDataset(ValidatedDataset? value, int? selectedWeek = null,CalendarAdjustment? calendar=null)
     {
         if(calendar is not null && value is not null)calendar.ValidateFor(value);
         this.calendar=calendar;
         dataset = value; Page = 0;
         projectionInstant=clock.GetUtcNow();
-        if (DisplayTerm is {} term) Week = Math.Clamp(selectedWeek ?? SchoolCalendar.TeachingWeek(term, SchoolCalendar.ShanghaiDate(projectionInstant)), 1, term.WeekCount);
+        if (DisplayTerm is {} term)
+        {
+            currentTeachingWeek = SchoolCalendar.TeachingWeek(term, SchoolCalendar.ShanghaiDate(projectionInstant));
+            Week = Math.Clamp(selectedWeek ?? currentTeachingWeek, 1, term.WeekCount);
+        }
         weekProjection=value is null?null:TimetableProjector.Week(value,Week,calendar);
         todayProjection=value is null?null:TimetableProjector.Today(value,projectionInstant,calendar);
         UpdateAutomationName();
@@ -117,16 +147,28 @@ public sealed class TimetableView : FrameworkElement
     public void SetWeek(int week)
     {
         if (dataset is null) return;
-        Week = Math.Clamp(week, 1, DisplayTerm!.WeekCount); Page = 0;
+        RefreshClock();
+        var selected=Math.Clamp(week,1,DisplayTerm!.WeekCount);
+        if(selected==Week)
+        {
+            var changedPage=Page!=0;Page=0;
+            if(changedPage){UpdateAutomationName();InvalidateVisual();}
+            return;
+        }
+        Week = selected; Page = 0;
         weekProjection=TimetableProjector.Week(dataset,Week,calendar);
-        projectionInstant=clock.GetUtcNow();todayProjection=TimetableProjector.Today(dataset,projectionInstant,calendar);
         UpdateAutomationName(); InvalidateVisual(); WeekChanged?.Invoke(Week);
+    }
+    public void ReturnToCurrentWeek()
+    {
+        RefreshClock();
+        if (dataset is not null) SetWeek(currentTeachingWeek);
     }
     private int Pages => Math.Max(1, (int)Math.Ceiling((calendar?.Periods.Length??dataset?.Value.Periods.Length ?? 12) / 12d));
     private void UpdateAutomationName()
     {
         AutomationProperties.SetName(this, dataset is null ? "尚无课表" : $"第 {Week} 周课表" + (dataset.Value.Synthetic ? "，虚构示例" : ""));
-        AutomationProperties.SetHelpText(this, $"第 {Page + 1}/{Pages} 页");
+        AutomationProperties.SetHelpText(this, $"第 {Page + 1}/{Pages} 页；点击顶部今天返回当前教学周");
         AutomationProperties.SetItemStatus(this,dataset is null?"尚无课表":WeekStatus()+"；"+TodayStatus());
     }
     private string WeekStatus()=>weekProjection?.Coverage switch
@@ -151,10 +193,34 @@ public sealed class TimetableView : FrameworkElement
         var previousDate=SchoolCalendar.ShanghaiDate(projectionInstant);
         var previousStatus=TodayStatus();
         projectionInstant=clock.GetUtcNow();
+        var weekChanged = false;
+        if (DisplayTerm is {} term)
+        {
+            var teachingWeek = SchoolCalendar.TeachingWeek(term, SchoolCalendar.ShanghaiDate(projectionInstant));
+            if (teachingWeek != currentTeachingWeek)
+            {
+                currentTeachingWeek = teachingWeek;
+                var selected = Math.Clamp(teachingWeek, 1, term.WeekCount);
+                if (selected != Week)
+                {
+                    Week = selected; Page = 0;
+                    weekProjection = TimetableProjector.Week(dataset!, Week, calendar);
+                    weekChanged = true;
+                }
+            }
+        }
         todayProjection=dataset is null?null:TimetableProjector.Today(dataset,projectionInstant,calendar);
         // Retain text/cards when neither today's column nor its status changed.
-        if(previousDate==SchoolCalendar.ShanghaiDate(projectionInstant) && previousStatus==TodayStatus())return;
+        if(!weekChanged && previousDate==SchoolCalendar.ShanghaiDate(projectionInstant) && previousStatus==TodayStatus())return;
         UpdateAutomationName();InvalidateVisual();
+        if (weekChanged) WeekChanged?.Invoke(Week);
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        var overToday = Interactive && dataset is not null && TodayButtonBounds.Contains(e.GetPosition(this));
+        Cursor = overToday ? Cursors.Hand : null;
+        ToolTip = overToday ? "返回当前教学周" : null;
     }
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     { if (Interactive) { ChangePage(e.Delta < 0 ? 1 : -1); e.Handled = true; } }
@@ -166,6 +232,7 @@ public sealed class TimetableView : FrameworkElement
         {
             if (point.X < 24) SetWeek(Week - 1);
             else if (point.X is > 170 and < 190) SetWeek(Week + 1);
+            else if (TodayButtonBounds.Contains(point)) ReturnToCurrentWeek();
             else if (point.X is > 530 and < 570) ChangePage(-1);
             else if (point.X is >= 570 and < 630) ChangePage(1);
         }
@@ -265,7 +332,7 @@ public sealed class TimetableView : FrameworkElement
         var todayAccent=highContrast?SystemColors.HighlightColor:Color.FromRgb(57,123,209);
         var todayInk=highContrast?SystemColors.HighlightTextColor:
             TextContrast.Ratio(Colors.White,todayAccent)>=TextContrast.Ratio(Colors.Black,todayAccent)?Colors.White:Colors.Black;
-        dc.DrawRoundedRectangle(Brush(todayAccent),null,new(190,8,108,22),8,8);
+        dc.DrawRoundedRectangle(Brush(todayAccent),null,TodayButtonBounds,8,8);
         Text(dc,$"今天  {today:MM.dd}",194,12,100,12,Brush(todayInk),height:14,bold:true,alignment:TextAlignment.Center);
         if (Pages > 1)
         {

@@ -12,6 +12,9 @@ public sealed record TodayProjection(TodayScheduleStatus Status, IReadOnlyList<O
 public static class TimetableProjector
 {
     public static WeekProjection Week(ValidatedDataset validated, int week,CalendarAdjustment? calendar=null)
+        => Project(validated,week,calendar,null);
+
+    private static WeekProjection Project(ValidatedDataset validated,int week,CalendarAdjustment? calendar,DateOnly? onDate)
     {
         var data = validated.Value;
         calendar?.ValidateFor(validated);
@@ -20,13 +23,28 @@ public static class TimetableProjector
         var day=data.Coverage.Kind=="DAY";
         var covered=day?SchoolCalendar.TeachingWeek(term,data.Coverage.Date!.Value)==week:data.Coverage.Weeks.Contains(week);
         if (!covered) return new(week, CoverageStatus.NotFetched, []);
-        var rows = data.Meetings.Where(m => day || m.Weeks.Contains(week)).Select(m => new Occurrence(m,
+        // Today needs only one day's rows. Filter before allocating occurrences
+        // and checking conflicts, so minute updates do not rebuild the full week.
+        var weekday=onDate is {} date?SchoolCalendar.Weekday(date):0;
+        var rows = data.Meetings.Where(m => (onDate is null || (day?data.Coverage.Date==onDate:m.Weekday==weekday))
+            && (day || m.Weeks.Contains(week))).Select(m => new Occurrence(m,
             day?data.Coverage.Date!.Value:SchoolCalendar.DateOf(term, week, m.Weekday),
             periods.Single(p => p.Index == m.PeriodStart).Start,
             periods.Single(p => p.Index == m.PeriodEnd).End, false)).OrderBy(o => o.Date).ThenBy(o => o.Start).ToArray();
-        var result = rows.Select(o => o with { HasConflict = rows.Any(other => other.Meeting.Id != o.Meeting.Id
-            && other.Date == o.Date && other.Start < o.End && o.Start < other.End) }).ToArray();
-        return new(week, data.Coverage.Kind == "DAY" ? CoverageStatus.PartialDay : CoverageStatus.Complete, result);
+        // Rows are ordered by date/start. An overlap can only come from an
+        // earlier row's furthest end or the immediately following start.
+        // Scan once instead of comparing every course with the whole week.
+        var latestEnd=TimeOnly.MinValue;
+        for(var i=0;i<rows.Length;i++)
+        {
+            var row=rows[i];
+            if(i==0 || rows[i-1].Date!=row.Date)latestEnd=TimeOnly.MinValue;
+            var overlapsEarlier=latestEnd>row.Start;
+            var overlapsLater=i+1<rows.Length && rows[i+1].Date==row.Date && rows[i+1].Start<row.End;
+            if(overlapsEarlier || overlapsLater)rows[i]=row with{HasConflict=true};
+            if(row.End>latestEnd)latestEnd=row.End;
+        }
+        return new(week, data.Coverage.Kind == "DAY" ? CoverageStatus.PartialDay : CoverageStatus.Complete, rows);
     }
     public static TodayProjection Today(ValidatedDataset validated, DateTimeOffset instant,CalendarAdjustment? calendar=null)
     {
@@ -35,16 +53,16 @@ public static class TimetableProjector
         var date = DateOnly.FromDateTime(local);
         var time = TimeOnly.FromDateTime(local);
         var term=calendar?.Term(data.Term)??data.Term;
-        var projection = Week(validated, SchoolCalendar.TeachingWeek(term, date),calendar);
+        var projection = Project(validated, SchoolCalendar.TeachingWeek(term, date),calendar,date);
         if(projection.Coverage==CoverageStatus.OutsideTerm)return new(TodayScheduleStatus.OutsideTerm,[],null);
         var covered = projection.Coverage == CoverageStatus.Complete ||
             (projection.Coverage == CoverageStatus.PartialDay && data.Coverage.Date == date);
-        var today = projection.Occurrences.Where(o => o.Date == date).ToArray();
         if(!covered)return new(TodayScheduleStatus.NotFetched,[],null);
+        var today = projection.Occurrences;
         var current=today.Where(o=>o.Start<=time && time<o.End).ToArray();
         var next=today.FirstOrDefault(o=>o.Start>time);
         var status=current.Length>0?TodayScheduleStatus.InProgress:next is not null?TodayScheduleStatus.Upcoming:
-            today.Length>0?TodayScheduleStatus.Finished:TodayScheduleStatus.NoClasses;
+            today.Count>0?TodayScheduleStatus.Finished:TodayScheduleStatus.NoClasses;
         return new(status,current,next);
     }
 }

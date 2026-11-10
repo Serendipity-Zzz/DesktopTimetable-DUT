@@ -30,7 +30,17 @@ internal sealed class SettingsWindow : Window
         DockPanel.SetDock(heading, Dock.Top); root.Children.Add(heading);
         DockPanel.SetDock(status, Dock.Bottom); root.Children.Add(status);
         var tabs = new TabControl(); root.Children.Add(tabs);
-        var layout = Page(tabs, "布局与四态");
+        Page(tabs, "布局与四态",BuildLayout);
+        Page(tabs, "材质与配色",BuildMaterial);
+        Page(tabs, "数据与账号",BuildData);
+        Page(tabs, "通用",BuildGeneral);
+        Closed+=(_,_)=>FlushMaterialPreview();
+        Activated+=async (_,_)=>await session.RefreshStartupAsync();
+        SetStatus(session.Status);
+        WindowFrame.Apply(this);
+    }
+    private void BuildLayout(StackPanel layout)
+    {
         var scale = new ComboBox { ItemsSource = new[] { 0.6, 0.7, 0.8, 1d, 1.2 }, SelectedItem = session.Scene.Current.Expanded.Scale, Width = 170, HorizontalAlignment = HorizontalAlignment.Left };
         Field(layout, "等比缩放（780×468，固定 5:3）", scale);
         var edge = new ComboBox { ItemsSource = new[] { new KeyValuePair<EdgeDirection,string>(EdgeDirection.Left,"左侧"),
@@ -60,7 +70,9 @@ internal sealed class SettingsWindow : Window
         scale.SelectionChanged += (_, _) => ApplyLayout(); edge.SelectionChanged += (_, _) => ApplyLayout(); level.SelectionChanged += (_, _) => ApplyLayout();
         Button(layout, "恢复可见课表", () => session.Route(AppCommandKind.RestoreTimetable));
         Button(layout,"修复桌面显示",()=>{FlushMaterialPreview();session.RecoverDesktop();});
-        var material = Page(tabs, "材质与配色");
+    }
+    private void BuildMaterial(StackPanel material)
+    {
         var materialKind = new ComboBox { ItemsSource = new[] {
             new KeyValuePair<MaterialKind,string>(MaterialKind.ClearFrosted,"轻透磨砂"),new(MaterialKind.LiquidEdge,"液态边缘"),new(MaterialKind.Solid,"实色") },
             SelectedValuePath="Key", DisplayMemberPath="Value", SelectedValue=session.Material.Kind, Width=170,HorizontalAlignment=HorizontalAlignment.Left };
@@ -115,7 +127,6 @@ internal sealed class SettingsWindow : Window
         { UpdateTransparencyLabels();previewTimer.Stop();previewTimer.Start(); }
         backgroundTransparency.ValueChanged+=PreviewTransparency;foregroundTransparency.ValueChanged+=PreviewTransparency;
         flushMaterialPreview=()=>{if(previewTimer.IsEnabled){previewTimer.Stop();ApplyMaterial();}};
-        Closed+=(_,_)=>FlushMaterialPreview();
         materialKind.SelectionChanged += (_,_) => ApplyMaterial(); dark.Checked += (_,_) => ApplyMaterial(); dark.Unchecked += (_,_) => ApplyMaterial();
         displacement.ValueChanged += (_,_) => {previewTimer.Stop();previewTimer.Start();};
         dispersion.ValueChanged+=(_,_)=>{previewTimer.Stop();previewTimer.Start();};
@@ -123,7 +134,9 @@ internal sealed class SettingsWindow : Window
         void MaterialChanged(string value) => materialStatus.Text=value;
         session.MaterialStatusChanged += MaterialChanged;
         Closed += (_,_) => session.MaterialStatusChanged -= MaterialChanged;
-        var data = Page(tabs, "数据与账号");
+    }
+    private void BuildData(StackPanel data)
+    {
         dataSummary.Text=session.DataSummary;
         System.Windows.Automation.AutomationProperties.SetAutomationId(dataSummary,"SchoolDataSummary");
         data.Children.Add(dataSummary);
@@ -171,7 +184,9 @@ internal sealed class SettingsWindow : Window
             if(dialog.ShowDialog(this)==true)await session.ExportDiagnosticsAsync(dialog.FileName);
         });
         Button(data, "预览虚构示例", async () => await session.LoadDemoAsync());
-        var general = Page(tabs, "通用");
+    }
+    private void BuildGeneral(StackPanel general)
+    {
         var reducedMotion=new CheckBox {Content="减少动画（≤120 ms）",IsChecked=session.ReducedMotion,Margin=new(0,0,0,12)};
         reducedMotion.Checked+=(_,_)=>session.SetReducedMotion(true);
         reducedMotion.Unchecked+=(_,_)=>session.SetReducedMotion(false);
@@ -197,21 +212,27 @@ internal sealed class SettingsWindow : Window
         startup.Unchecked+=async (_,_)=>{if(!updatingStartup)await session.SetStartupAsync(false);};
         repairStartup.Click+=async (_,_)=>await session.SetStartupAsync(session.Startup.Desired);
         session.StartupChanged+=StartupChanged;
-        Activated+=async (_,_)=>await session.RefreshStartupAsync();
         Closed+=(_,_)=>session.StartupChanged-=StartupChanged;
         general.Children.Add(new TextBlock { Text = "退出当前程序；下次登录启动由自启设置决定。", Margin = new(0, 18, 0, 12), TextWrapping = TextWrapping.Wrap });
         Button(general, "退出程序", () => session.Route(AppCommandKind.ExitApplication));
-        SetStatus(session.Status);
-        WindowFrame.Apply(this);
     }
-    private static StackPanel Page(TabControl tabs, string title)
+    private static void Page(TabControl tabs, string title,Action<StackPanel> build)
     {
-        var panel = new StackPanel { Margin = new(22) };
-        tabs.Items.Add(new TabItem { Header = title, Content = new ScrollViewer
+        var item=new TabItem{Header=title};
+        tabs.SelectionChanged+=(_,e)=>
         {
-            Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Visible,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
-            CanContentScroll=false,PanningMode=PanningMode.VerticalOnly
-        } }); return panel;
+            if(e.Source!=tabs || !item.IsSelected || item.Content is not null)return;
+            // Build each page once per window, on first use. Unvisited pages do
+            // not allocate controls, preview timers or session subscriptions.
+            var panel=new StackPanel{Margin=new(22)};
+            build(panel);
+            item.Content=new ScrollViewer
+            {
+                Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Visible,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+                CanContentScroll=false,PanningMode=PanningMode.VerticalOnly
+            };
+        };
+        tabs.Items.Add(item);
     }
     private static void Field(Panel panel, string label, UIElement control)
     { panel.Children.Add(new TextBlock { Text = label, Margin = new(0, 8, 0, 6), TextWrapping = TextWrapping.Wrap }); panel.Children.Add(control); }

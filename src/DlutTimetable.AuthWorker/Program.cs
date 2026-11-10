@@ -36,7 +36,7 @@ internal static class Program
         WorkerTrace.Stage(WorkerTraceStage.Connected);
         var request=await WorkerWire.ReadAsync<WorkerRequest>(pipe,handshake.Token);
         WorkerWire.Validate(request,nonce,DateTimeOffset.UtcNow);
-        WorkerTrace.Bind(request.RequestId);
+        WorkerTrace.Bind(request.RequestId,request.ProfileScopeId);
         WorkerTrace.Stage(WorkerTraceStage.RequestValidated);
         WorkerStatus status;WorkerDiagnostics? diagnostics=null;string? datasetJson=null;
         if(request.TaskKind==WorkerTaskKind.ReadTimetable)status=WorkerStatus.UnsupportedSchema;
