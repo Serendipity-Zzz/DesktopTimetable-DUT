@@ -89,6 +89,12 @@ internal sealed class SettingsWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(materialKind,"背景材质");
         var dark = new CheckBox { Content="加深玻璃染色",IsChecked=session.Material.Dark, Margin=new(0,12,0,6) };
         material.Children.Add(dark);
+        var followPower = new CheckBox { Content="跟随系统节电（节电时使用实色）",
+            IsChecked=session.FollowSystemPowerSaving,Margin=new(0,0,0,6),
+            ToolTip="关闭后，课表继续使用所选材质，仍受 Windows 透明效果设置影响。" };
+        followPower.Checked+=(_,_)=>session.SetFollowSystemPowerSaving(true);
+        followPower.Unchecked+=(_,_)=>session.SetFollowSystemPowerSaving(false);
+        material.Children.Add(followPower);
         var backgroundTransparency = TransparencySlider(session.Material.BackgroundTransparency,40,95,"背景透明度");
         var foregroundTransparency = TransparencySlider(session.Material.ForegroundTransparency,0,45,"前景透明度");
         var backgroundLabel=new TextBlock();var foregroundLabel=new TextBlock();

@@ -60,6 +60,19 @@
 | G2 桌面生命周期 | 单屏 150% 四边置顶悬停、桌面层遮挡、按钮捕获、受控跨进程穿透、四态恢复、原生鼠标拖动及物理托盘退出。 | 桌面层无遮挡真实命中、跨进程穿透的完整矩阵、Win+D、Explorer 实际重启、物理多屏及锁屏。 |
 | G3 视觉与资源 | 局部合成对比度、三种材质切换、四态材质窗口恢复、拖动时释放和恢复液态层、动态和静态受控背景、节电消息路径。 | 真实节电开关、睡眠恢复、实机壁纸矩阵和静态系统壁纸下的完整程序对照。内存、显存预算和 24 小时耐久继续暂缓。 |
 
+### 三档缩放实测
+
+- 2026-12-02 在单屏 150% DPI 上启动 0.26.1-dev 对应的独立 Debug 程序，使用虚构的 40 门课程缓存。从设置依次切换 80%、120%、100%，课表窗口得到 936×562、1404×842、1170×702 物理像素，符合 780×468 DIP 等比换算及像素取整。实时毛玻璃与课表矩形一致，四个按钮都在课表范围内且从左到右无重叠。缩放逐次写盘，数据库散列一致，实例正常退出。完整课程可读性和 100%／200% 物理 DPI 另验。见 `artifacts/review-20261128/layout-0261-2ca3a200e4204d85871a17df114f67cb/result.json`。
+
+### 四态循环对象计数
+
+- 重读 100 轮液态边缘旧记录。句柄数在单轮之间有增有减，从第 1 轮恢复时的 1615 增至第 100 轮的 2060，回稳末样本为 1585。此前材质切换回稳末样本为 1075；这两个时点的线程数为 78 和 79，GDI 对象为 82 和 116。见 `artifacts/review-20261128/scene-objects-0261/historical-counters.json`。
+- 2026-12-02 用相同 0.26.1-dev Debug 构建、同一虚构课程负载和独立数据目录重做对照，每种材质先预热一轮、取 20 秒基线，再完成 30 轮固定、移动、侧边收起、悬浮球及恢复，最后回稳 60 秒。液态边缘的恢复句柄中位数在三组 10 轮中依次为 1054.5、1109、1141，回稳末十秒中位数 1129，基线 1005.5。普通毛玻璃依次为 710、710、707，回稳末十秒为 688，基线 702。末段相比基线，液态／普通毛玻璃 GDI 对象为 106／112 对 104／104，线程及 USER 对象均下降。两实例真实窗口状态逐次确认，均正常退出，数据库和构建散列一致。源记录和汇总位于 `artifacts/review-20261128/scene-objects-0261/`。采样限定为对象计数。液态边缘的句柄增长需要进一步按类型归因；本轮观察尚不能判定长期泄漏。
+
+- 同一构建再做各 15 轮，Windows 进程快照仅读取隔离实例的句柄及对象类型。液态边缘由 1001 增至回稳后 1061，主要增加 30 个 Mutant、30 个 Section、17 个 ALPC Port；线程与事件句柄减少，三种已分类的 `Dxgk*` 句柄数量不变。普通毛玻璃由 705 降至 690。单独调用产品 `CaptureInterop.Device()` 创建并释放 D3D11 捕获设备 30 次后，Mutant、Section 数量保持不变，ALPC Port 由 5 降至 3。该对照未启动 WGC 捕获会话或创建合成输出，剩余路径尚待归因。第一次快照因结构长度参数失败，普通毛玻璃第一次因未进入移动态退出，两次实例均正常停止，后续完整重测通过。见 `artifacts/review-20261128/scene-handle-types-0261/comparison.json` 和 `device-only-0dcd6266c9ff40f5a505815f1aacb114/result.json`。[Windows 进程快照句柄结构](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/ns-processsnapshot-pss_handle_entry)
+
+- 进一步在独立进程中拆分 WGC 捕获与合成输出，各以一次预热后再跑 15 轮。每轮确实收到捕获帧或呈现交换链。每轮创建新设备时，两条路径回稳后均增加 15 个 Mutant 和 15 个 Section。显式释放 `GraphicsCaptureItem` 的 COM 包装后计数完全相同。只复用设备、每轮仍创建与关闭捕获会话时，Mutant 和 Section 均无增长，仍留下 12 个 Event 及其他少量对象；合成输出只复用设备时，Mutant 无增长，Section 增加 2 个。复用组的基线句柄数更高。五个独立进程均正常退出。这些对照指向实际使用并反复创建图形设备的路径，具体系统对象的所有者和完整程序的设备收放策略仍待验证。见 `artifacts/review-20261128/scene-handle-types-0261/subsystem-comparison.json`。
+
 ### 缓存异常与实机合成
 
 - 损坏数据库、未来 schema、无效数据集、设置文件锁及后台启动失败合计 45 项通过。前三种均保留原文件，提供脱敏报告，外部修复后允许重新读取。原脚本可能把文件对话框的临时写入探测当作最终导出，已改为等待可解析的诊断报告。见 `artifacts/review-20261128/functional-school-failure/cache-recheck/cache-recovery-ui.json`。
@@ -78,6 +91,8 @@
 - 在隔离的 HostBackdropBrush 宿主中保留产品的 layered、鼠标穿透和无激活样式，由另一自建窗口取得焦点后将该宿主置于前台。两次合成采样均确认宿主是前台 HWND，红蓝结果仍均为 `#FF0D0D0D`，无遮挡控制值正确，跨进程命中仍向下穿透。关闭测试窗口后原前台焦点恢复。见 `artifacts/review-20261128/functional-backdrop/host-backdrop-active.log`。
 
 - 只读查询确认 DWM 合成已启用，Windows 透明效果开启，当前会话未开启高对比度且未被标记为远程会话。DXGI 枚举到唯一连接桌面的输出 `DISPLAY1`，由 NVIDIA GeForce RTX 5060 Laptop GPU 驱动。桌面测试进程调用 `CompositionCapabilities.GetForCurrentView()` 返回 `0x80070005`，未取得效果支持或性能标记。证据见 `artifacts/review-20261128/functional-backdrop/system-state.json` 和 `composition-capabilities.json`。[Windows 合成能力 API](https://learn.microsoft.com/en-us/uwp/api/windows.ui.composition.compositioncapabilities.getforcurrentview)
+
+- 2026-12-02 针对用户截图中的 `#121212` 黑底做同进程自建背景对照。保留同一无重定向窗口和同一染色参数，仅添加 `HostBackdropBrush` 时，红蓝样本均为 `#0D0D0D`，黑白条纹差值从 765 变为 0。无背景画刷的半透明染色对照仍能看见后方红色与蓝色，读回分别为 `#FF0D0D`、`#0D0DFF`，鼠标穿透与原前台焦点保持。标准 `BackdropBrush` 样本保留条纹差值 726，接近直接观察的 765；该组采样期间前台焦点变化，不能据此验证焦点行为或真实虚化。另一些测试被浏览器或 Shell 覆盖窗口挡住，已停止读回。当前结果把黑底复现定位到本机 `HostBackdropBrush` 路径，Windows 合成器内部触发条件仍未知。半透明染色仅用作对照。见 `black-stripe-host.log`、`black-stripe-standard.log` 和 `black-tint-noredirection-final.log`，均在 `artifacts/review-20261128/functional-backdrop/`。[Windows HostBackdropBrush 行为](https://learn.microsoft.com/en-us/uwp/api/windows.ui.composition.compositor.createhostbackdropbrush)
 
 ### 课表窗口跨进程真实输入
 
@@ -115,6 +130,8 @@
 - 会话删除另用新的虚构数据和浏览器目录复验。取消确认保留该目录的标记文件，且没有启动浏览器。启动真实 WebView2 后，确认删除回收已观察到的浏览器进程并清除本测试会话目录，课表数据库和设置文件的散列保持一致，刷新入口重新可用。16 项通过；脚本共用启动和导出逻辑的故障恢复模式也复测通过 21 项。两份报告位于 `artifacts/review-20261128/functional-profile-clear/`。回环代理不转发请求，日常认证目录和自启登记无需读取。
 
 ### 桌面宿主自动恢复
+
+- 2026-12-02 在完整 Debug 实例中从已保存的悬浮球状态启动，实际注销该实例的 Shell 图标两次，均经定向 `TaskbarCreated` 恢复同一图标注册，悬浮球保持收起。随后对该实例发送托盘选择回调，恢复后的课表属于 Explorer `Progman`、保持固定穿透且无置顶样式，恢复原物理位置（90, 90）和 1170×702 尺寸，固定态保存成功。独立实例正常退出，图标注销，虚构数据库散列一致。第一次验证用窗口标题匹配桌面宿主时得到空句柄，改为读取实际所有者的窗口类和进程后通过。见 `artifacts/review-20261128/tray-restore-0261-833301076e0241c5b85536d49a90b4f4/result.json`。
 
 - Windows 托盘退出使用虚构 40 门课的独立 Debug 实例。核对 `Shell_NotifyIconGetRect` 所给坐标和 Explorer 溢出区自动化边界，再实点右键打开菜单，按 PID 验证弹出菜单并点击“退出程序”。进程以 0 退出，Shell 不再返回该图标，数据库散列一致。另用测试 HWND 专属回调打开原生菜单并实点“设置”，用 X 关闭后进程仍运行，随后经菜单正常退出。连续两次实点打开菜单的初次尝试遇到溢出区位置变化，最终将物理退出和设置 X 拆开验收。见 `artifacts/review-20261128/functional-tray-exit-e2fec4ad60b34d23971361adce4a75c2/result.json` 和 `artifacts/review-20261128/functional-tray-exit-bdb9f7fdc989477fa2e5ab39c298606d/result.json`。
 

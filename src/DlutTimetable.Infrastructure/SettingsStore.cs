@@ -31,6 +31,7 @@ public sealed record AppSettings
     public double BackgroundTransparency { get; init; } = 0.80;
     public double ForegroundTransparency { get; init; } = 0.12;
     public bool ReducedMotion { get; init; }
+    public bool FollowSystemPowerSaving { get; init; } = true;
     public int LastSelectedWeek { get; init; } = 1;
     public DateTimeOffset? SchoolRetryAfterUtc { get; init; }
     public CalendarAdjustment? CalendarAdjustment { get; init; }

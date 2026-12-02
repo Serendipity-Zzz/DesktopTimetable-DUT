@@ -61,6 +61,23 @@ public sealed class PowerSavingTests
     }
 
     [Fact]
+    public void ModernEnergySaverRemainsActiveWhenLegacyBatterySaverIsOff()
+    {
+        using var saving=new NativePowerSaving(()=>false);
+        void Send(int value,bool changed)
+            =>WithSetting(NativePowerSaving.EnergySaverSetting,4,value,
+                data=>Assert.Equal(changed,saving.Observe(0x218,0x8013,data)));
+
+        Send(2,true);
+        WithSetting(NativePowerSaving.Setting,4,0,data=>Assert.False(saving.Observe(0x218,0x8013,data)));
+        Assert.False(saving.Observe(0x218,0x12,0));
+        Assert.True(saving.Enabled);
+        Send(1,false);
+        Send(0,true);
+        Assert.False(saving.Enabled);
+    }
+
+    [Fact]
     public void OwnedPowerMessagesReleaseAndRestoreGlassWithoutChangingSceneOrRunningCommands()=>Sta(()=>
     {
         var display=DisplayLayout.Select(null);
@@ -86,6 +103,19 @@ public sealed class PowerSavingTests
         Assert.False(host.View.HasLiveBackdrop);Assert.False(host.View.HasMaterial);
         Assert.True(releases>before);Assert.Contains("节电",host.Material.Status);
         Assert.Equal(0,host.Material.CacheBytes);Assert.Equal(preference,host.Material.Parameters);
+
+        host.FollowSystemPowerSaving=false;
+        host.Show();
+        Assert.True(host.View.HasLiveBackdrop);
+        var shownWhileIgnoringPower=shows;
+        Send(0);Send(1);
+        Assert.Equal(shownWhileIgnoringPower,shows);
+        Assert.True(host.View.HasLiveBackdrop);
+        host.FollowSystemPowerSaving=true;
+        host.Show();
+        Assert.False(host.View.HasLiveBackdrop);
+        Assert.Contains("节电",host.Material.Status);
+
         var shown=shows;Send(1);Assert.Equal(shown,shows);
         // Power changes must not show a panel the user has hidden.
         scene.Execute(AppCommandKind.DockToEdge);Send(0);Assert.False(host.View.HasLiveBackdrop);Assert.Equal(shown,shows);

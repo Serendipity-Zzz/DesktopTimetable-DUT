@@ -257,6 +257,7 @@ internal sealed class DesktopSession
     public WindowStateController Scene { get; }
     public string Status { get; private set; } = "离线模式。可导入课表，查看当前缓存。";
     public MaterialParameters Material => host.Material.Parameters;
+    public bool FollowSystemPowerSaving => settings.FollowSystemPowerSaving;
     public string MaterialStatus => host.Material.Status;
     public event Action<string>? MaterialStatusChanged;
     public bool ReducedMotion => settings.ReducedMotion;
@@ -272,6 +273,14 @@ internal sealed class DesktopSession
             BackgroundTransparency=value.BackgroundTransparency,ForegroundTransparency=value.ForegroundTransparency,
             MaterialDispersion=value.Dispersion,MaterialLightAngle=value.LightAngle };
         pendingSave = SaveSettingsAsync();
+    }
+    public void SetFollowSystemPowerSaving(bool follow)
+    {
+        if(exiting || settings.FollowSystemPowerSaving==follow)return;
+        host.FollowSystemPowerSaving=follow;
+        settings=settings with{FollowSystemPowerSaving=follow};
+        host.Show();
+        pendingSave=SaveSettingsAsync();
     }
     public void RecoverDesktop()
     {
@@ -314,6 +323,7 @@ internal sealed class DesktopSession
         router = new(Scene, action => dispatcher.BeginInvoke(action), ExternalCommand);
         host = new(Scene, kind => Route(kind, CommandOrigin.Toolbar), settings.DisplayId, settings.BallDisplayId);
         host.ReduceMotion=settings.ReducedMotion;
+        host.FollowSystemPowerSaving=settings.FollowSystemPowerSaving;
         host.MotionDiagnostic+=WriteValidation;
         host.Material.Configure(new(Enum.Parse<MaterialKind>(settings.Material),settings.MaterialDark,Displacement:settings.MaterialDisplacement,
             BackgroundTransparency:settings.BackgroundTransparency,ForegroundTransparency:settings.ForegroundTransparency,

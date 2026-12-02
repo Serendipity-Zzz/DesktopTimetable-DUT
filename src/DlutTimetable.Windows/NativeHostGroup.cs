@@ -24,6 +24,7 @@ public sealed class NativeHostGroup : IDisposable
     private static int CurrentSession(){using var process=System.Diagnostics.Process.GetCurrentProcess();return process.SessionId;}
     private readonly PresentationAvailability availability=new(CurrentSession());
     private readonly NativePowerSaving powerSaving=new();
+    public bool FollowSystemPowerSaving { get; set; } = true;
     internal nint ObserverHandle=>observer.Handle;
     internal bool SessionNotificationsRegistered {get;private set;}
     internal bool PowerSavingNotificationsRegistered=>powerSaving.Registered;
@@ -64,7 +65,7 @@ public sealed class NativeHostGroup : IDisposable
         shellPlacement = new(QueuePlacement);
         view = new TimetableView();
         view.ChromeChanged+=()=> {foreach(var layer in buttons)CommandChrome.Update((ButtonBase)layer.Content,view.ChromeForeground,view.ForegroundOpacity);};
-        Material = new(view,powerSaving:()=>powerSaving.Enabled);
+        Material = new(view,powerSaving:()=>FollowSystemPowerSaving && powerSaving.Enabled);
         liquidEdge=new(null,controlledSource,controlledProcess);
         liquidEdge.Failed+=()=>Material.ReportRefractionFailure();
         liquidEdge.Changed+=()=>Material.UpdateRefractionStatus();
@@ -237,7 +238,7 @@ public sealed class NativeHostGroup : IDisposable
     private nint Observe(nint hwnd, int message, nint wparam, nint lparam, ref bool handled)
     {
         if(disposed)return 0;
-        if(powerSaving.Observe(message,wparam,lparam))
+        if(powerSaving.Observe(message,wparam,lparam) && FollowSystemPowerSaving)
         {
             Material.InvalidateSource();
             QueuePlacement();
