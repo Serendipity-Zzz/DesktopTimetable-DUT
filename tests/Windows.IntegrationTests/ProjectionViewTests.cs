@@ -131,6 +131,11 @@ public sealed class ProjectionViewTests
         Assert.Equal(initial,view.RenderCount);
         clock.Now=start;view.RefreshClock();Render();
         Assert.True(view.RenderCount>initial);Assert.Contains("进行中",AutomationProperties.GetItemStatus(view));
+        var started=view.RenderCount;
+        clock.Now=start.AddMinutes(-1);view.RefreshClock();Render();
+        Assert.True(view.RenderCount>started);Assert.Contains("下一节",AutomationProperties.GetItemStatus(view));
+        clock.Now=start;view.RefreshClock();Render();
+        Assert.Contains("进行中",AutomationProperties.GetItemStatus(view));
         var active=view.RenderCount;clock.Now=start.AddDays(1);view.RefreshClock();Render();
         Assert.True(view.RenderCount>active);Assert.Contains("今日无课",AutomationProperties.GetItemStatus(view));
     });

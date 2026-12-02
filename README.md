@@ -32,7 +32,7 @@
 
 ## 下载与打开
 
-目前提供 **Windows 11 x64 开发预览版 0.26.0-dev**。下载 Release 里的完整 ZIP，解压后运行 `DlutTimetable.Desktop.exe`；也可以运行 `Install.cmd` 做当前用户安装。
+当前开发预览包为 **Windows 11 x64 0.26.1-dev**。解压完整 ZIP 后运行 `DlutTimetable.Desktop.exe`。需要当前用户安装时可运行包内 `Install.cmd`。
 
 首次打开后，在“设置 → 数据与账号”里导入自己的课表（注意点击本科课程表）。学校刷新需要 WebView2 Runtime 和学校网络；手动导入及已缓存课表不依赖实时网络。应用不会在后台定时抓取课表。
 

@@ -1,10 +1,13 @@
-param([switch]$SnapshotOnly,[switch]$MaterialStage,[switch]$MotionStage,[ValidateRange(1,100)][int]$MotionCycles=5,[switch]$DragOnly,[switch]$MotionOnly,[switch]$SkipRapidInput,[string]$AppPath,[switch]$LiquidMotion,[switch]$SettlementMotion)
+param([switch]$SnapshotOnly,[switch]$MaterialStage,[switch]$MotionStage,[ValidateRange(1,100)][int]$MotionCycles=5,[switch]$DragOnly,[switch]$MotionOnly,[switch]$SkipRapidInput,[string]$AppPath,[switch]$LiquidMotion,[switch]$SettlementMotion,[string]$SnapshotDirectory)
 if($DragOnly){$SnapshotOnly=$true}
 if($MotionOnly){$MotionStage=$true}
 if($LiquidMotion -and (!$MotionOnly -or $MaterialStage)){throw 'LiquidMotion requires MotionOnly and separate material-stage validation'}
 if($SettlementMotion -and !$MotionOnly){throw 'SettlementMotion requires MotionOnly'}
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+if(!$SnapshotDirectory){$SnapshotDirectory=Join-Path $root 'docs/validation'}
+$SnapshotDirectory=[IO.Path]::GetFullPath($SnapshotDirectory)
+New-Item -ItemType Directory -Force -Path $SnapshotDirectory|Out-Null
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Drawing
@@ -31,6 +34,7 @@ public static class DesktopAudit {
  [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetLong(IntPtr hwnd,int index);
  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint command);
  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+ [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  public static uint ForegroundPid(){uint pid;GetWindowThreadProcessId(GetForegroundWindow(),out pid);return pid;}
  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pt point);
@@ -68,13 +72,15 @@ if($LiquidMotion){@{schemaVersion=1;material='LiquidEdge';materialDisplacement=1
 $dotnet = Join-Path $root '.tools/dotnet/dotnet.exe'
 $app = Join-Path $root 'src/DlutTimetable.Desktop/bin/Release/net10.0-windows10.0.19041.0/DlutTimetable.Desktop.dll'
 if($AppPath){$app=(Resolve-Path -LiteralPath $AppPath).Path}
+$previousDpi=[DesktopAudit]::SetThreadDpiAwarenessContext([intptr](-4))
+if($previousDpi -eq [intptr]::Zero){throw 'Could not switch the test thread to physical monitor coordinates'}
 $process = Start-Process -FilePath $dotnet -ArgumentList @('"'+$app+'"','--desktop-demo','--data-directory','"'+$taskData+'"') -WindowStyle Hidden -PassThru
 $cursor = [DesktopAudit]::Cursor()
 $toggled = $false
 $materialResources = @()
 $motionResources = @()
 $startupKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$startupBefore=(Get-ItemProperty -LiteralPath $startupKey -Name DlutDesktopTimetable -ErrorAction SilentlyContinue).DlutDesktopTimetable
+if(!$SnapshotOnly){$startupBefore=(Get-ItemProperty -LiteralPath $startupKey -Name DlutDesktopTimetable -ErrorAction SilentlyContinue).DlutDesktopTimetable}
 function Validation-Log {
  foreach($suffix in @('.2','.1','')){Get-Content (Join-Path $taskData ('desktop-validation.log'+$suffix)) -ErrorAction SilentlyContinue}
 }
@@ -114,7 +120,7 @@ function Capture-Owned([string]$role,[string]$fileName){
  $capture=[System.Drawing.Bitmap]::new($window.Width,$window.Height)
  $context=[System.Drawing.Graphics]::FromImage($capture);$handle=$context.GetHdc()
  try{$ok=[DesktopAudit]::PrintWindow([IntPtr]$window.Hwnd,$handle,2)}finally{$context.ReleaseHdc($handle);$context.Dispose()}
- try{if(!$ok){throw 'Owned PrintWindow failed'};$capture.Save((Join-Path $root $fileName))}finally{$capture.Dispose()}
+ try{if(!$ok){throw 'Owned PrintWindow failed'};$capture.Save((Join-Path $SnapshotDirectory $fileName))}finally{$capture.Dispose()}
 }
 try {
  Wait-For { (Window '按钮3') -and (Window '周课表') } 'initial desktop'
@@ -141,11 +147,11 @@ try {
     try{$ok=[DesktopAudit]::PrintWindow([IntPtr]$w.Hwnd,$odc,2)}finally{$g.ReleaseHdc($odc);$g.Dispose()}
     try{if($ok){$composite.DrawImageUnscaled($overlay,$w.X-$initial.X,$w.Y-$initial.Y)}}finally{$overlay.Dispose()}
    }}finally{$composite.Dispose()}
-   $bitmap.Save((Join-Path $root 'docs/validation/desktop-foreground-only.png'))
+   $bitmap.Save((Join-Path $SnapshotDirectory 'desktop-foreground-only.png'))
   }
  }finally{$bitmap.Dispose()}
  # PrintWindow loses the alpha of separate layered HWNDs. Use the actual WPF visuals' own RGBA composition for review.
- Copy-Item -LiteralPath (Join-Path $taskData 'desktop-own-frame.png') -Destination (Join-Path $root 'docs/validation/desktop-foreground-only.png')
+ Copy-Item -LiteralPath (Join-Path $taskData 'desktop-own-frame.png') -Destination (Join-Path $SnapshotDirectory 'desktop-foreground-only.png')
  if($DragOnly){
   $pinDebug=Window '按钮3'
   if([DesktopAudit]::Hit($pinDebug.X+12,$pinDebug.Y+12) -ne $pinDebug.Hwnd){[DesktopAudit]::WinD();$toggled=$true;Start-Sleep -Milliseconds 300}
@@ -178,14 +184,14 @@ try {
    Wait-For {(Window '周课表').Width -eq [Math]::Round($initial.Width*$factorSnapshot)} 'styled combo scale projection'
    Check ('styled-combo-selects-'+$choice) ((Window '周课表').Height -eq [Math]::Round($initial.Height*$factorSnapshot))
   }
-  Capture-Owned '设置' 'docs/validation/mac-settings-layout.png'
+  Capture-Owned '设置' 'mac-settings-layout.png'
   foreach($page in @(@('材质与配色','背景材质'),@('数据与账号','导入 JSON'))){
    $pageMatch=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$page[0])
    $e.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$pageMatch).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
    $controlMatch=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$page[1])
    Wait-For {$e.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$controlMatch)} ('accessible page '+$page[0])
    Check ('settings-sidebar-page-'+$page[0]) $true
-   if($page[0] -eq '材质与配色'){Capture-Owned '设置' 'docs/validation/mac-settings-material.png'}
+   if($page[0] -eq '材质与配色'){Capture-Owned '设置' 'mac-settings-material.png'}
    if($page[0] -eq '数据与账号'){
     $loginName=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'从学校刷新课表')
     $login=$e.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$loginName)
@@ -204,7 +210,7 @@ try {
     Wait-For {!$lastDataAction.Current.IsOffscreen -and $settingsScrollPattern.Current.VerticalScrollPercent -ge 99} 'settings data page scrolls to its final action'
     Check 'settings-page-can-scroll-to-bottom' $true
     $settingsScrollPattern.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll,0)
-    Capture-Owned '设置' 'docs/validation/mac-settings-data.png'
+    Capture-Owned '设置' 'mac-settings-data.png'
    }
   }
   $m=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'通用')
@@ -221,7 +227,7 @@ try {
   Invoke-CommandButton '设置' '退出程序'
   if(!$process.WaitForExit(10000) -or $process.ExitCode -ne 0){throw 'Snapshot cleanup failed'}
   Check 'visual-stage-settings-exits-cleanly' $true
-  @{capturedAtUtc=[DateTimeOffset]::UtcNow.ToString('O');checks=$checks;exitCode=$process.ExitCode;dataDirectory=$taskData;validationLog=@(Validation-Log);note='Visual-stage native view and sidebar/accessibility smoke; not the full desktop/motion/performance matrix.'}|ConvertTo-Json -Depth 6|Set-Content (Join-Path $root 'docs/validation/visual-smoke.json') -Encoding utf8
+  @{capturedAtUtc=[DateTimeOffset]::UtcNow.ToString('O');checks=$checks;exitCode=$process.ExitCode;dataDirectory=$taskData;validationLog=@(Validation-Log);note='Visual-stage native view and sidebar/accessibility smoke; not the full desktop/motion/performance matrix.'}|ConvertTo-Json -Depth 6|Set-Content (Join-Path $SnapshotDirectory 'visual-smoke.json') -Encoding utf8
   if(@($checks|Where-Object{!$_.passed}).Count -gt 0){throw 'Visual stage checks failed'}
   Write-Output "Visual smoke: $($checks.Count) checks passed; own native views captured; exit code 0."
   return
@@ -309,7 +315,7 @@ try {
   Select-Combo $materialCombo '轻透磨砂'
   Wait-For { [bool](Window '实时毛玻璃') } 'live backdrop recreated'
   Check 'glass-reenables-background-transparency' $backgroundSlider.Current.IsEnabled
-  Capture-Owned '设置' 'docs/validation/mac-settings-material.png'
+  Capture-Owned '设置' 'mac-settings-material.png'
   $layoutTabMatch=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'布局与四态')
   $element.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$layoutTabMatch).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
   $combos=$element.FindAll([System.Windows.Automation.TreeScope]::Descendants,$comboType)
@@ -611,11 +617,13 @@ try {
  $failed=@($checks|Where-Object{!$_.passed});if($failed.Count -ne 0){throw "Desktop checks failed: $($failed.name -join ', ')"}
  Write-Output "Desktop smoke: $($checks.Count) checks passed; exit code $($process.ExitCode)"
 } catch {
- @{error=$_.Exception.ToString();checks=$checks;states=$shots;edgeOpenTriggerMs=$openTriggerMs;ballPointerOwner=if($orb){[DesktopAudit]::DescribeHit($orb.X+[int]($orb.Width/2),$orb.Y+[int]($orb.Height/2))}else{$null};windows=@([DesktopAudit]::Windows($process.Id,$true));validationLog=@(Get-Content (Join-Path $taskData 'desktop-validation.log') -ErrorAction SilentlyContinue)} | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $root 'docs/validation/desktop-smoke-failure.json') -Encoding utf8
+ @{error=$_.Exception.ToString();checks=$checks;states=$shots;edgeOpenTriggerMs=$openTriggerMs;ballPointerOwner=if($orb){[DesktopAudit]::DescribeHit($orb.X+[int]($orb.Width/2),$orb.Y+[int]($orb.Height/2))}else{$null};windows=@([DesktopAudit]::Windows($process.Id,$true));validationLog=@(Get-Content (Join-Path $taskData 'desktop-validation.log') -ErrorAction SilentlyContinue)} | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $SnapshotDirectory 'desktop-smoke-failure.json') -Encoding utf8
  throw
 } finally {
- if($toggled){[DesktopAudit]::WinD()}
- [DesktopAudit]::Move($cursor[0],$cursor[1])
- if(!$process.HasExited){$process.Kill($true);$process.WaitForExit()}
- $process.Dispose()
+ try{
+  if($toggled){[DesktopAudit]::WinD()}
+  if(!$SnapshotOnly -or $DragOnly){[DesktopAudit]::Move($cursor[0],$cursor[1])}
+  if(!$process.HasExited){$process.Kill($true);$process.WaitForExit()}
+  $process.Dispose()
+ }finally{[void][DesktopAudit]::SetThreadDpiAwarenessContext($previousDpi)}
 }

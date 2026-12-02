@@ -59,6 +59,9 @@ public sealed class ProjectionBoundaryTests
         Assert.Equal(new[]{"m1","overlap"},during.Current.Select(o=>o.Meeting.Id));
         Assert.All(during.Current,o=>Assert.True(o.HasConflict));
         Assert.Equal("later",during.Next!.Meeting.Id);Assert.False(during.Next.HasConflict);
+        Assert.Equal(source.Periods[1].End,during.NextChange);
+        var finished=TimetableProjector.Today(data,new(2026,9,1,23,0,0,TimeSpan.FromHours(8)));
+        Assert.Equal(TodayScheduleStatus.Finished,finished.Status);Assert.Null(finished.NextChange);
         var tomorrow=TimetableProjector.Today(data,new(2026,9,2,8,0,0,TimeSpan.FromHours(8)));
         Assert.Equal("other-day",Assert.Single(tomorrow.Current).Meeting.Id);
         Assert.False(tomorrow.Current[0].HasConflict);

@@ -1,4 +1,4 @@
-param([string]$Version='0.26.0-dev',[string]$RuntimeVersion='10.0.13',
+param([string]$Version='0.26.1-dev',[string]$RuntimeVersion='10.0.13',
  [string]$SigningCertificateThumbprint,[string]$TimestampServer)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
@@ -21,8 +21,9 @@ if(!(Test-Path -LiteralPath $dotnet)){$dotnet=(Get-Command dotnet -ErrorAction S
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[Guid]::NewGuid().ToString('N').Substring(0,8)
 $release=Join-Path $root ('artifacts/releases/DlutTimetable-'+$Version+'-win-x64-'+$stamp)
 $worker=Join-Path $root ('artifacts/release-staging/worker-'+$stamp)
+$build=Join-Path $root ('artifacts/release-staging/build-'+$stamp)
 New-Item -ItemType Directory -Path $release,$worker -Force|Out-Null
-$common=@('-c','Release','-r','win-x64','--self-contained','true','-p:PublishTrimmed=false','-p:PublishSingleFile=false','-p:TargetLatestRuntimePatch=true',('-p:Version='+$Version),'-v','minimal')
+$common=@('-c','Release','-r','win-x64','--self-contained','true','--artifacts-path',$build,'-p:RestoreLockedMode=true','-p:PublishTrimmed=false','-p:PublishSingleFile=false','-p:TargetLatestRuntimePatch=true',('-p:Version='+$Version),'-v','minimal')
 Push-Location $root
 try {
 $sdkVersion=(Get-Content (Join-Path $root 'global.json') -Raw|ConvertFrom-Json).sdk.version
@@ -62,7 +63,7 @@ foreach($notice in @('Vortice-LICENSE.txt','Vortice-Mathematics-LICENSE.txt','Sh
 }
 Copy-Item -LiteralPath (Join-Path $root 'docs/dependencies.json') -Destination $licenses
 # NuGet packages include the exact runtime license/notices shipped with this patch.
-$assets=Get-Content (Join-Path $root 'src/DlutTimetable.Desktop/obj/project.assets.json') -Raw|ConvertFrom-Json
+$assets=Get-Content (Join-Path $build 'obj/DlutTimetable.Desktop/project.assets.json') -Raw|ConvertFrom-Json
 $packageRoots=@($assets.packageFolders.PSObject.Properties.Name)
 foreach($package in @('microsoft.netcore.app.runtime.win-x64','microsoft.windowsdesktop.app.runtime.win-x64')){
  $folder=$packageRoots|ForEach-Object {Join-Path $_ ($package+'/'+$RuntimeVersion)}|Where-Object {Test-Path -LiteralPath $_}|Select-Object -First 1
@@ -73,6 +74,8 @@ foreach($package in @('microsoft.netcore.app.runtime.win-x64','microsoft.windows
  foreach($text in $texts){Copy-Item -LiteralPath $text.FullName -Destination $target}
 }
 Copy-Item -LiteralPath (Join-Path $root 'docs/PORTABLE.md') -Destination (Join-Path $release '使用说明.md')
+$notes=Join-Path $root ('docs/release-notes/'+$Version+'.md')
+if(Test-Path -LiteralPath $notes -PathType Leaf){Copy-Item -LiteralPath $notes -Destination (Join-Path $release '更新说明.md')}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install.cmd') -Destination $release
 if($signingCertificate){
  foreach($name in @('DlutTimetable.Desktop.exe','DlutTimetable.AuthWorker.exe')){

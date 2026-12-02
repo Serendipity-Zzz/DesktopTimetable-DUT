@@ -45,23 +45,18 @@ internal static class CommandChrome
         AddTrigger(UIElement.IsMouseOverProperty,Color.FromArgb(150,115,164,236));
         if(button is ToggleButton)
         {
-            AddTrigger(ToggleButton.IsCheckedProperty,Color.FromArgb(190,77,144,248),fill:true);
-            AddBorderTrigger(ToggleButton.IsCheckedProperty,Color.FromArgb(245,77,144,248));
+            AddTrigger(ToggleButton.IsCheckedProperty,Color.FromArgb(245,77,144,248),emphasized:true);
         }
-        AddTrigger(ButtonBase.IsPressedProperty,Color.FromArgb(220,87,148,238),fill:true);
+        AddTrigger(ButtonBase.IsPressedProperty,Color.FromArgb(255,57,123,209),emphasized:true);
         button.Template=template;
         Update(button,new SolidColorBrush(GlassAppearance.DarkInk));
-        void AddTrigger(DependencyProperty property,Color color,bool fill=false)
+        void AddTrigger(DependencyProperty property,Color color,bool emphasized=false)
         {
             var trigger=new Trigger{Property=property,Value=true};
             var brush=new SolidColorBrush(color);brush.Freeze();
-            trigger.Setters.Add(new Setter(fill?Border.BackgroundProperty:Border.BorderBrushProperty,brush,"Plate"));template.Triggers.Add(trigger);
-        }
-        void AddBorderTrigger(DependencyProperty property,Color color)
-        {
-            var trigger=new Trigger{Property=property,Value=true};
-            var brush=new SolidColorBrush(color);brush.Freeze();
-            trigger.Setters.Add(new Setter(Border.BorderBrushProperty,brush,"Plate"));template.Triggers.Add(trigger);
+            trigger.Setters.Add(new Setter(Border.BorderBrushProperty,brush,"Plate"));
+            if(emphasized)trigger.Setters.Add(new Setter(Border.BorderThicknessProperty,new Thickness(1.2),"Plate"));
+            template.Triggers.Add(trigger);
         }
     }
     public static void Update(ButtonBase button,Brush foreground,double opacity=0.88)

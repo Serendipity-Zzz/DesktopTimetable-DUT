@@ -15,6 +15,15 @@ public sealed class TrayServiceTests
     {
         var commands=new List<AppCommandKind>();var tray=new TrayService(commands.Add);
         var handle=tray.Handle;
+        var icon=new TrayService.Native.IconData
+        {
+            Size=(uint)Marshal.SizeOf<TrayService.Native.IconData>(),Window=handle,Id=1,
+            Tip=string.Empty,Info=string.Empty,Title=string.Empty
+        };
+        var identity=new TrayService.Native.IconIdentity
+        {
+            Size=(uint)Marshal.SizeOf<TrayService.Native.IconIdentity>(),Window=handle,Id=1
+        };
         try
         {
             Assert.True(tray.Registered);Assert.True(tray.TryGetRectangle(out _));Assert.True(NativeMethods.IsWindow(handle));
@@ -22,15 +31,23 @@ public sealed class TrayServiceTests
             SendMessageW(handle,TrayService.CallbackMessage,0,(nint)((1<<16)|0x401));
             SendMessageW(handle,TrayService.CallbackMessage,0,(nint)((2<<16)|0x400));
             Assert.Equal(new[]{AppCommandKind.RestoreTimetable,AppCommandKind.RestoreTimetable},commands);
-            // Simulate the broadcast for this owned HWND, without restarting Shell.
+            // Remove this fixture's real registration before delivering the targeted notification.
+            var taskbarCreated=(int)NativeMethods.RegisterWindowMessage("TaskbarCreated");
+            Assert.NotEqual(0,taskbarCreated);
             for(var i=0;i<3;i++)
             {
-                SendMessageW(handle,(int)NativeMethods.RegisterWindowMessage("TaskbarCreated"),0,0);
-                Assert.True(tray.Registered);Assert.Equal(handle,tray.Handle);Assert.True(tray.TryGetRectangle(out _));
+                Assert.True(TrayService.Native.Shell_NotifyIconW(2,ref icon));
+                Assert.NotEqual(0,TrayService.Native.Shell_NotifyIconGetRect(ref identity,out _));
+                SendMessageW(handle,taskbarCreated,0,0);
+                Assert.True(tray.Registered);
+                Assert.Equal(handle,tray.Handle);
+                Assert.Equal(0,TrayService.Native.Shell_NotifyIconGetRect(ref identity,out _));
             }
+            Assert.Equal(2,commands.Count);
         }
         finally{tray.Dispose();tray.Dispose();}
         Assert.False(NativeMethods.IsWindow(handle));Assert.False(tray.TryGetRectangle(out _));Assert.False(tray.Registered);
+        Assert.NotEqual(0,TrayService.Native.Shell_NotifyIconGetRect(ref identity,out _));
         Assert.False(tray.RestoreRegistration());
     });
 

@@ -1,22 +1,32 @@
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shell;
+using System.Windows.Threading;
 
 namespace DlutTimetable.Windows;
 
 public static class WindowFrame
 {
-    // The deployed icon is immutable for this process. Decode its size variants
-    // once; frozen frames can be shared by windows on any UI dispatcher.
-    private static readonly Lazy<BitmapFrame?> applicationIcon=new(LoadIcon);
-    private static BitmapFrame? LoadIcon()
+    // WPF opens the decoder again to select native icon sizes when showing a window.
+    // Share its frames within each dispatcher and allow short-lived dispatchers to collect.
+    private sealed class DispatcherIcon
+    {
+        internal readonly BitmapFrame? Frame=LoadIcon();
+    }
+    private static readonly Lazy<byte[]?> iconFile=new(() =>
     {
         var path=Path.Combine(AppContext.BaseDirectory,"Assets","DlutTimetable.ico");
-        if(!File.Exists(path))return null;
-        using var stream=File.OpenRead(path);
+        return File.Exists(path)?File.ReadAllBytes(path):null;
+    });
+    private static readonly ConditionalWeakTable<Dispatcher,DispatcherIcon> applicationIcons=new();
+    private static BitmapFrame? LoadIcon()
+    {
+        if(iconFile.Value is not {} bytes)return null;
+        using var stream=new MemoryStream(bytes,writable:false);
         var decoder=new IconBitmapDecoder(stream,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
         foreach(var frame in decoder.Frames)frame.Freeze();
         return decoder.Frames[0];
@@ -26,7 +36,7 @@ public static class WindowFrame
         ArgumentNullException.ThrowIfNull(window);
         if (window.Content is not UIElement content) return;
 
-        if(applicationIcon.Value is {} icon)window.Icon=icon;
+        if(applicationIcons.GetValue(window.Dispatcher,static _=>new()).Frame is {} icon)window.Icon=icon;
 
         window.Content = null;
         window.WindowStyle = WindowStyle.None;

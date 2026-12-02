@@ -7,6 +7,8 @@ public enum TodayScheduleStatus { NotFetched, OutsideTerm, NoClasses, Upcoming, 
 public sealed record TodayProjection(TodayScheduleStatus Status, IReadOnlyList<Occurrence> Current, Occurrence? Next)
 {
     public bool IsCovered=>Status is not (TodayScheduleStatus.NotFetched or TodayScheduleStatus.OutsideTerm);
+    // Shanghai local time. Null means the projection is stable through the rest of this date.
+    public TimeOnly? NextChange { get; init; }
 }
 
 public static class TimetableProjector
@@ -63,6 +65,9 @@ public static class TimetableProjector
         var next=today.FirstOrDefault(o=>o.Start>time);
         var status=current.Length>0?TodayScheduleStatus.InProgress:next is not null?TodayScheduleStatus.Upcoming:
             today.Count>0?TodayScheduleStatus.Finished:TodayScheduleStatus.NoClasses;
-        return new(status,current,next);
+        TimeOnly? nextChange=next?.Start;
+        foreach(var occurrence in current)
+            if(nextChange is null || occurrence.End<nextChange)nextChange=occurrence.End;
+        return new(status,current,next){NextChange=nextChange};
     }
 }

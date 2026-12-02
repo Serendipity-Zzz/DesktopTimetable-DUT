@@ -12,9 +12,9 @@ namespace DlutTimetable.Desktop;
 internal sealed class SettingsWindow : Window
 {
     private readonly DesktopSession session;
-    private Action flushMaterialPreview=()=>{};
-    private Action flushLayoutPreview=()=>{};
-    public void FlushMaterialPreview(){flushLayoutPreview();flushMaterialPreview();}
+    private Action? flushMaterialPreview;
+    private Action? flushLayoutPreview;
+    public void FlushMaterialPreview(){flushLayoutPreview?.Invoke();flushMaterialPreview?.Invoke();}
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 12, 0, 0), Foreground = System.Windows.Media.Brushes.SlateGray };
     private readonly TextBlock dataSummary=new(){TextWrapping=TextWrapping.Wrap,Margin=new(0,0,0,12)};
     public void RefreshDataSummary()=>dataSummary.Text=session.DataSummary;
@@ -34,10 +34,19 @@ internal sealed class SettingsWindow : Window
         Page(tabs, "材质与配色",BuildMaterial);
         Page(tabs, "数据与账号",BuildData);
         Page(tabs, "通用",BuildGeneral);
-        Closed+=(_,_)=>FlushMaterialPreview();
         Activated+=async (_,_)=>await session.RefreshStartupAsync();
         SetStatus(session.Status);
         WindowFrame.Apply(this);
+    }
+    protected override void OnClosed(EventArgs e)
+    {
+        FlushMaterialPreview();
+        flushLayoutPreview=null;
+        flushMaterialPreview=null;
+        // A closed window can outlive its HWND through an automation peer.
+        // Release the content and its controls independently of the window.
+        Content=null;
+        base.OnClosed(e);
     }
     private void BuildLayout(StackPanel layout)
     {

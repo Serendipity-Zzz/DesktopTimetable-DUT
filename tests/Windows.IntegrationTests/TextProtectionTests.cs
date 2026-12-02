@@ -15,9 +15,13 @@ namespace DlutTimetable.Windows.IntegrationTests;
 
 public sealed class TextProtectionTests
 {
+    private sealed class FixtureClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow()=>new(2026,9,1,0,0,0,TimeSpan.Zero);
+    }
     [Theory]
-    [InlineData(false,1)] [InlineData(false,.88)] [InlineData(false,.65)]
-    [InlineData(true,1)] [InlineData(true,.88)] [InlineData(true,.65)]
+    [InlineData(false,1)] [InlineData(false,.88)] [InlineData(false,.65)] [InlineData(false,.55)]
+    [InlineData(true,1)] [InlineData(true,.88)] [InlineData(true,.65)] [InlineData(true,.55)]
     public void FinalCompositedInkPassesRgbBackdropAndSixAccentMatrix(bool dark,double opacity)
     {
         var solver=new TextProtectionSolver();
@@ -46,12 +50,12 @@ public sealed class TextProtectionTests
         for(var i=0;i<100;i++)solver.Solve(GlassAppearance.DarkInk,.65+i*.003);
         Assert.Equal(TextProtectionSolver.Capacity,solver.Count);
         Assert.Throws<ArgumentOutOfRangeException>(()=>solver.Solve(Colors.Black,double.NaN));
-        Assert.Throws<ArgumentOutOfRangeException>(()=>solver.Solve(Colors.Black,.64));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>solver.Solve(Colors.Black,.54));
     }
 
     [Theory]
-    [InlineData(false,1)] [InlineData(false,.88)] [InlineData(false,.65)]
-    [InlineData(true,1)] [InlineData(true,.88)] [InlineData(true,.65)]
+    [InlineData(false,1)] [InlineData(false,.88)] [InlineData(false,.65)] [InlineData(false,.55)]
+    [InlineData(true,1)] [InlineData(true,.88)] [InlineData(true,.65)] [InlineData(true,.55)]
     public void ActualButtonsKeepProtectedInkWhenPressedOrPinned(bool dark,double opacity)=>Sta(()=>
     {
         for(var index=0;index<4;index++)for(var state=0;state<3;state++)
@@ -86,15 +90,15 @@ public sealed class TextProtectionTests
     });
 
     [Theory]
-    [InlineData(false,0)] [InlineData(false,.12)] [InlineData(false,.35)]
-    [InlineData(true,0)] [InlineData(true,.12)] [InlineData(true,.35)]
+    [InlineData(false,0)] [InlineData(false,.12)] [InlineData(false,.35)] [InlineData(false,.45)]
+    [InlineData(true,0)] [InlineData(true,.12)] [InlineData(true,.35)] [InlineData(true,.45)]
     public void ActualRenderedGlyphCoresRemainReadableOverControlledBackdrops(bool dark,double transparency)=>Sta(()=>
     {
         var root=new DirectoryInfo(AppContext.BaseDirectory);
         while(root is not null && !File.Exists(Path.Combine(root.FullName,"DlutTimetable.slnx")))root=root.Parent;
         var data=JsonSerializer.Deserialize<CurrentDataset>(File.ReadAllText(Path.Combine(root!.FullName,"fixtures/dlut/synthetic-term.json")),
             new JsonSerializerOptions{PropertyNameCaseInsensitive=true})!;
-        var view=new TimetableView();view.SetDataset(ValidatedDataset.Create(data),1);
+        var view=new TimetableView(new FixtureClock());view.SetDataset(ValidatedDataset.Create(data),1);
         view.SetLiveBackdrop(true,dark);view.SetForegroundTransparency(transparency);
         view.Measure(new(780,468));view.Arrange(new(0,0,780,468));view.UpdateLayout();
         var layer=(DrawingVisual)typeof(TimetableView).GetField("foreground",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(view)!;

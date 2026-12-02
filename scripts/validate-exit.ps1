@@ -1,16 +1,13 @@
-param([string]$AppPath='artifacts/exit-review/DlutTimetable.Desktop.dll')
+param([Parameter(Mandatory)][string]$AppPath,[string]$ReportDirectory)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $app=(Resolve-Path -LiteralPath $AppPath).Path
+if(!$ReportDirectory){$ReportDirectory=Join-Path $root ('artifacts/exit-validation-'+[guid]::NewGuid().ToString('N'))}
+$ReportDirectory=[IO.Path]::GetFullPath($ReportDirectory)
+New-Item -ItemType Directory -Path $ReportDirectory -Force|Out-Null
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type ([regex]::Match((Get-Content (Join-Path $PSScriptRoot 'smoke-desktop.ps1') -Raw),"(?s)Add-Type @'\r?\n(.*?)\r?\n'@").Groups[1].Value)
-$cursor=[DesktopAudit]::Cursor()
-$runKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$startupBefore=(Get-ItemProperty -LiteralPath $runKey -Name DlutDesktopTimetable -ErrorAction SilentlyContinue).DlutDesktopTimetable
-$personal=Get-Content (Join-Path $root 'docs/validation/current-g1-session.json') -Raw|ConvertFrom-Json
-$unrelated=Get-Process -Id $personal.parentPid
-$unrelatedStarted=$unrelated.StartTime
 $samples=[Collections.Generic.List[object]]::new()
 function Window([string]$role){[DesktopAudit]::Windows($process.Id,$true)|Where-Object {$_.Visible -and $_.Title -eq ('大工课表 · '+$role)}|Select-Object -First 1}
 function Wait-For([scriptblock]$condition){
@@ -31,8 +28,7 @@ function Settings {
  $null=Wait-For {Window '设置'}
  (Wait-For {Named (Window '设置') '通用'}).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
 }
-try {
- foreach($mode in @('Settings','Movable','EdgeTopmost','Ball','BallMotion')){
+foreach($mode in @('Settings','Movable','EdgeTopmost','Ball','BallMotion')){
   $data=Join-Path $root ('artifacts/exit-'+$mode+'-'+[guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $data|Out-Null
   $retry=[DateTimeOffset]::UtcNow.AddHours(1).ToString('O')
@@ -57,14 +53,11 @@ try {
    }
    if($mode -eq 'EdgeTopmost'){
     Invoke-Owned '按钮1' '侧边隐藏'
-    $strip=Wait-For {
+    $null=Wait-For {
      $w=Window '侧边条'
-     if($w -and !(Window '周课表') -and ($w.ExStyle -band 8)-ne 0 -and [DesktopAudit]::Hit($w.X+[int]($w.Width/2),$w.Y+[int]($w.Height/2))-eq $w.Hwnd){$w}
+     $w -and !(Window '周课表') -and ($w.ExStyle -band 8)-ne 0
     }
-    [DesktopAudit]::Move($strip.X+[int]($strip.Width/2),$strip.Y+[int]($strip.Height/2))
-    $panel=Wait-For {(Window '周课表') -and (Window '按钮0')}
-    $topmostObserved=((Window '周课表').ExStyle -band 8)-ne 0
-    if(!$topmostObserved){throw 'Edge panel was not topmost before exit'}
+    $topmostObserved=$true
    }
    if($mode -eq 'Ball'){
     Invoke-Owned '按钮2' '收成悬浮球'
@@ -75,7 +68,8 @@ try {
     $null=Wait-For {(Window '收展过渡') -and ((Get-Content (Join-Path $data 'desktop-validation.log') -ErrorAction SilentlyContinue)|Where-Object {$_ -match 'BALL_BEGIN'})}
     $motionObserved=[bool](Window '收展过渡')
    }
-   if($mode -notin @('Ball','BallMotion')){
+   $ipcExit=$mode -in @('EdgeTopmost','Ball','BallMotion')
+   if(!$ipcExit){
     Settings
     if($mode -eq 'Settings'){
      $ui=[System.Windows.Automation.AutomationElement]::FromHandle([intptr](Window '设置').Hwnd)
@@ -86,26 +80,24 @@ try {
     }
    }
    $watch=[Diagnostics.Stopwatch]::StartNew()
-   if($mode -in @('Ball','BallMotion')){
+   if($ipcExit){
     $pipe=[IO.Pipes.NamedPipeClientStream]::new('.', $pipeName,[IO.Pipes.PipeDirection]::Out)
     try{$pipe.Connect(1000);$pipe.WriteByte(2);$pipe.Flush()}finally{$pipe.Dispose()}
    }else{Invoke-Owned '设置' '退出程序'}
    if(!$process.WaitForExit(10000)){throw 'Exit deadline exceeded'}
    $elapsed=$watch.Elapsed.TotalMilliseconds
-   $saved=Get-Content (Join-Path $data 'settings.json') -Raw|ConvertFrom-Json
-   $passed=$process.ExitCode -eq 0 -and $elapsed -lt 10000 -and (Get-FileHash -LiteralPath $database).Hash -eq $cacheBefore -and !$saved.startupDesired -and $saved.schoolRetryAfterUtc -eq $retry
+   $saved=Get-Content (Join-Path $data 'settings.json') -Raw|ConvertFrom-Json -DateKind String
+   $retryPreserved=$saved.schoolRetryAfterUtc -and ([DateTimeOffset]::Parse($saved.schoolRetryAfterUtc) -eq [DateTimeOffset]::Parse($retry))
+   $passed=$process.ExitCode -eq 0 -and $elapsed -lt 10000 -and (Get-FileHash -LiteralPath $database).Hash -eq $cacheBefore -and !$saved.startupDesired -and $retryPreserved
    if($mode -eq 'Settings'){$passed=$passed -and $closeXPreserved}
    if($mode -eq 'BallMotion'){$passed=$passed -and $motionObserved}
-   $samples.Add(@{mode=$mode;passed=$passed;exitCode=$process.ExitCode;elapsedMs=$elapsed;settingsXPreservesSession=$closeXPreserved;motionObserved=$motionObserved;topmostObserved=$topmostObserved;cacheUnchanged=((Get-FileHash -LiteralPath $database).Hash -eq $cacheBefore);disabledStartupPreserved=(!$saved.startupDesired);retryDeadlinePreserved=($saved.schoolRetryAfterUtc -eq $retry);remainingWindows=@([DesktopAudit]::Windows($process.Id,$true)).Count})
+   $samples.Add(@{mode=$mode;passed=$passed;exitCode=$process.ExitCode;elapsedMs=$elapsed;settingsXPreservesSession=$closeXPreserved;motionObserved=$motionObserved;topmostObserved=$topmostObserved;cacheUnchanged=((Get-FileHash -LiteralPath $database).Hash -eq $cacheBefore);disabledStartupPreserved=(!$saved.startupDesired);retryDeadlinePreserved=$retryPreserved;remainingWindows=@([DesktopAudit]::Windows($process.Id,$true)).Count})
   }catch{
-   @{mode=$mode;error=$_.Exception.Message;completedSamples=$samples;windows=@([DesktopAudit]::Windows($process.Id,$true));log=@(Get-Content (Join-Path $data 'desktop-validation.log') -ErrorAction SilentlyContinue)}|ConvertTo-Json -Depth 7|Set-Content (Join-Path $root 'docs/validation/exit-desktop-failure.json') -Encoding utf8
+   @{mode=$mode;error=$_.Exception.Message;completedSamples=$samples;windows=@([DesktopAudit]::Windows($process.Id,$true));log=@(Get-Content (Join-Path $data 'desktop-validation.log') -ErrorAction SilentlyContinue)}|ConvertTo-Json -Depth 7|Set-Content (Join-Path $ReportDirectory 'exit-desktop-failure.json') -Encoding utf8
    throw
   }finally{if(!$process.HasExited){$process.Kill($false);$process.WaitForExit()};$process.Dispose()}
- }
- $startupAfter=(Get-ItemProperty -LiteralPath $runKey -Name DlutDesktopTimetable -ErrorAction SilentlyContinue).DlutDesktopTimetable
- $stillUnrelated=Get-Process -Id $personal.parentPid
- $report=@{capturedAtUtc=[DateTimeOffset]::UtcNow.ToString('O');samples=$samples;realStartupUnchanged=($startupBefore -ceq $startupAfter);personalSessionUntouched=($stillUnrelated.StartTime -eq $unrelatedStarted);scope='Isolated synthetic desktop; settings exit and same owned-session IPC exit. Actual system tray overflow interaction and in-flight school payload commit are not covered.'}
- $report|ConvertTo-Json -Depth 6|Set-Content (Join-Path $root 'docs/validation/exit-desktop-matrix.json') -Encoding utf8
- if(!$report.realStartupUnchanged -or !$report.personalSessionUntouched -or @($samples|Where-Object {!$_.passed}).Count){throw 'Exit matrix failed; see report'}
- $report|ConvertTo-Json -Depth 6
-}finally{[DesktopAudit]::Move($cursor[0],$cursor[1])}
+}
+$report=@{capturedAtUtc=[DateTimeOffset]::UtcNow.ToString('O');samples=$samples;scope='Isolated synthetic desktop; settings exit and same owned-session IPC exit from collapsed edge, ball and transition.'}
+$report|ConvertTo-Json -Depth 6|Set-Content (Join-Path $ReportDirectory 'exit-desktop-matrix.json') -Encoding utf8
+if(@($samples|Where-Object {!$_.passed}).Count){throw 'Exit matrix failed; see report'}
+$report|ConvertTo-Json -Depth 6

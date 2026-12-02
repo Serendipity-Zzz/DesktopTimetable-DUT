@@ -10,11 +10,12 @@
     <Content Include="../../fixtures/dlut/synthetic-term.json" Link="fixtures/synthetic-term.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../DlutTimetable.Infrastructure/DlutTimetable.Infrastructure.csproj" />
     <ProjectReference Include="../DlutTimetable.Windows/DlutTimetable.Windows.csproj" />
-    <ProjectReference Include="../DlutTimetable.AuthWorker/DlutTimetable.AuthWorker.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <ProjectReference Include="../DlutTimetable.AuthWorker/DlutTimetable.AuthWorker.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" OutputItemType="AuthWorkerTarget" />
   </ItemGroup>
   <Target Name="CopyAuthWorker" AfterTargets="Build" Condition="'$(RuntimeIdentifier)' == ''">
-    <ItemGroup><AuthWorkerFiles Include="../DlutTimetable.AuthWorker/bin/$(Configuration)/net10.0-windows/**/*"
-      Exclude="../DlutTimetable.AuthWorker/bin/$(Configuration)/net10.0-windows/win-*/**/*;../DlutTimetable.AuthWorker/bin/$(Configuration)/net10.0-windows/publish/**/*" /></ItemGroup>
+    <PropertyGroup><AuthWorkerOutput>@(AuthWorkerTarget->'%(RootDir)%(Directory)')</AuthWorkerOutput></PropertyGroup>
+    <ItemGroup Condition="'$(AuthWorkerOutput)' != ''"><AuthWorkerFiles Include="$(AuthWorkerOutput)**/*"
+      Exclude="$(AuthWorkerOutput)win-*/**/*;$(AuthWorkerOutput)publish/**/*" /></ItemGroup>
     <Copy SourceFiles="@(AuthWorkerFiles)" DestinationFiles="@(AuthWorkerFiles->'$(OutDir)AuthWorker/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
 </Project>

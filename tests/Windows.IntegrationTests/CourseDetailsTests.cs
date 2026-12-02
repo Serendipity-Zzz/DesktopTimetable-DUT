@@ -24,6 +24,14 @@ public sealed class CourseDetailsTests
         var target=Path.Combine(root!.FullName,"artifacts","projection-stage");Directory.CreateDirectory(target);return target;
     }
     private static Occurrence Source()=>new(new("fixture-meeting","fixture-course","虚构课程",[],null,2,1,2,[1,3]),new(2026,9,1),new(8,0),new(9,35),false);
+    private static IEnumerable<ScrollViewer> ScrollViewers(DependencyObject element)
+    {
+        if(element is ScrollViewer scroll)yield return scroll;
+        foreach(var child in LogicalTreeHelper.GetChildren(element).OfType<DependencyObject>())
+            foreach(var descendant in ScrollViewers(child))yield return descendant;
+    }
+    private static ScrollViewer DetailsScroll(Window window)=>Assert.Single(ScrollViewers(window),
+        scroll=>AutomationProperties.GetAutomationId(scroll)=="CourseDetailsScroll");
     private static void Save(Window window,string name)
     {
         var content=(FrameworkElement)window.Content;
@@ -41,7 +49,7 @@ public sealed class CourseDetailsTests
         try
         {
             window.Show();window.UpdateLayout();
-            var scroll=Assert.IsType<ScrollViewer>(window.Content);var panel=Assert.IsType<StackPanel>(scroll.Content);
+            var scroll=DetailsScroll(window);var panel=Assert.IsType<StackPanel>(scroll.Content);
             var blocks=panel.Children.OfType<TextBlock>().ToArray();
             Assert.Equal(name,blocks[0].Text);Assert.Equal(512,name.Length);
             Assert.Equal(TextWrapping.Wrap,blocks[0].TextWrapping);Assert.Equal(TextTrimming.None,blocks[0].TextTrimming);
@@ -62,7 +70,7 @@ public sealed class CourseDetailsTests
         try
         {
             window.Show();window.UpdateLayout();
-            var blocks=((StackPanel)((ScrollViewer)window.Content).Content).Children.OfType<TextBlock>().ToArray();
+            var blocks=Assert.IsType<StackPanel>(DetailsScroll(window).Content).Children.OfType<TextBlock>().ToArray();
             Assert.Contains(blocks,b=>b.Text=="地点待定");Assert.Contains(blocks,b=>b.Text=="教师待定");
             Assert.DoesNotContain(blocks,b=>b.Text.Contains("冲突",StringComparison.Ordinal));
             Save(window,"course-details-default");

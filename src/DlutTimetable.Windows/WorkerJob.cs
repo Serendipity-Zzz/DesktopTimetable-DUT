@@ -22,11 +22,15 @@ internal sealed class WorkerJob : IDisposable
         catch {handle.Dispose();throw;}
     }
     public void Dispose()=>handle.Dispose();
-    public int ActiveProcessCount()
+    public int RemainingDescendantCount(int exitedWorkerId)
     {
         var buffer=new byte[65536];
         if(!QueryInformationJobObject(handle,3,buffer,(uint)buffer.Length,out _))throw new Win32Exception(Marshal.GetLastWin32Error());
-        return BitConverter.ToInt32(buffer,4);
+        var count=BitConverter.ToInt32(buffer,4);
+        var ids=MemoryMarshal.Cast<byte,nuint>(buffer.AsSpan(8,count*IntPtr.Size));
+        // The caller has confirmed the worker exited. Windows can still list it
+        // while a reference to its process object remains open.
+        return ids.Contains((nuint)exitedWorkerId)?count-1:count;
     }
     [StructLayout(LayoutKind.Sequential)]private struct BasicLimits
     { public long ProcessTime,JobTime;public uint Flags;public nuint MinimumWorkingSet,MaximumWorkingSet;public uint ActiveProcesses;public nuint Affinity;public uint Priority,Scheduling; }

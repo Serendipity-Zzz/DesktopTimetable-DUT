@@ -24,10 +24,14 @@ internal sealed class TextProtectionSolver
     {
         if(!double.IsFinite(opacity) || opacity is <0.55 or >1)throw new ArgumentOutOfRangeException(nameof(opacity));
         var key=(ink,opacity,paint);if(cache.TryGetValue(key,out var value))return value;
-        var target=opacity>=0.65?FullTarget:2+(opacity-0.55)*(FullTarget-2)/0.10;
+        var target=opacity>=0.65?FullTarget:4.5;
         var dark=TextContrast.Luminance(ink)<0.5;
         ink=Color.FromRgb(ink.R,ink.G,ink.B);
-        if(!Pass(ink,opacity,paint,1,dark,target))ink=dark?GlassAppearance.DarkInk:GlassAppearance.LightInk;
+        if(!Pass(ink,opacity,paint,1,dark,target))
+        {
+            ink=dark?GlassAppearance.DarkInk:GlassAppearance.LightInk;
+            if(!Pass(ink,opacity,paint,1,dark,target))ink=dark?Colors.Black:Colors.White;
+        }
         var low=0d;var high=1d;
         for(var i=0;i<10;i++){var middle=(low+high)/2;if(Pass(ink,opacity,paint,middle,dark,target))high=middle;else low=middle;}
         var alpha=Math.Ceiling(high*255)/255;
@@ -38,6 +42,7 @@ internal sealed class TextProtectionSolver
     private static bool Pass(Color ink,double g,SurfacePaint paint,double p,bool dark,double target)
     {
         var veil=dark?255d:0d;
+        var rounding=g>=0.65?4:1;
         var margin=0.2126*Minimum(ink.R,paint.R)+0.7152*Minimum(ink.G,paint.G)+0.0722*Minimum(ink.B,paint.B);
         return margin>=0.05*(target-1);
         double Minimum(byte channel,double substrate)
@@ -52,10 +57,10 @@ internal sealed class TextProtectionSolver
                 var present=g*(veil*p+substrate*(1-p))+bgBase*(1-g*(p+paint.Alpha*(1-p)));
                 var bg=dark?Math.Min(absent,present):Math.Max(absent,present);
                 var fg=g*channel+inkBase*(1-g);
-                // Allow four channel levels for premultiplication/blend rounding.
+                // Reserve extra headroom when the configured opacity permits it.
                 var value=dark
-                    ?TextContrast.Channel((int)Math.Floor(bg-4))-target*TextContrast.Channel((int)Math.Ceiling(fg+4))
-                    :TextContrast.Channel((int)Math.Floor(fg-4))-target*TextContrast.Channel((int)Math.Ceiling(bg+4));
+                    ?TextContrast.Channel((int)Math.Floor(bg-rounding))-target*TextContrast.Channel((int)Math.Ceiling(fg+rounding))
+                    :TextContrast.Channel((int)Math.Floor(fg-rounding))-target*TextContrast.Channel((int)Math.Ceiling(bg+rounding));
                 minimum=Math.Min(minimum,value);
             }
             return minimum;

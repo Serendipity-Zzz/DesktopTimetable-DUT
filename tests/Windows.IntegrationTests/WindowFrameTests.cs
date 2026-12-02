@@ -10,7 +10,7 @@ namespace DlutTimetable.Windows.IntegrationTests;
 public sealed class WindowFrameTests
 {
     [Fact]
-    public void IconCanBeReusedAcrossDispatchersAfterWindowClosesWithoutHoldingFileOpen()
+    public void NativeWindowsShareIconWithinDispatcherAndOpenOnOtherDispatchers()
     {
         ImageSource? first=null;
         void OnSta(Action action)
@@ -22,20 +22,27 @@ public sealed class WindowFrameTests
         }
         OnSta(()=>
         {
-            var window=new Window{Content=new TextBlock{Text="Synthetic icon check"}};
+            var window=CreateWindow();
             WindowFrame.Apply(window);first=window.Icon;
-            Assert.NotNull(first);Assert.True(first.IsFrozen);window.Close();
+            Assert.NotNull(first);Assert.True(first.IsFrozen);window.Show();window.Close();
+            var next=CreateWindow();WindowFrame.Apply(next);
+            Assert.Same(first,next.Icon);next.Show();next.Close();
         });
+        using var exclusive=File.Open(Path.Combine(AppContext.BaseDirectory,"Assets","DlutTimetable.ico"),FileMode.Open,FileAccess.Read,FileShare.None);
         OnSta(()=>
         {
-            var window=new Window{Content=new TextBlock{Text="Second dispatcher"}};
-            WindowFrame.Apply(window);Assert.Same(first,window.Icon);
+            var window=CreateWindow();
+            WindowFrame.Apply(window);Assert.NotSame(first,window.Icon);window.Show();
             var frame=Assert.IsAssignableFrom<BitmapSource>(window.Icon);
             var stride=(frame.PixelWidth*frame.Format.BitsPerPixel+7)/8;
             var pixels=new byte[stride*frame.PixelHeight];frame.CopyPixels(pixels,stride,0);
             Assert.Contains(pixels,value=>value!=0);
-            using var exclusive=File.Open(Path.Combine(AppContext.BaseDirectory,"Assets","DlutTimetable.ico"),FileMode.Open,FileAccess.Read,FileShare.None);
             window.Close();
         });
     }
+    private static Window CreateWindow()=>new()
+    {
+        Content=new TextBlock{Text="Synthetic icon check"},
+        Left=-5000,Top=-5000,ShowActivated=false,ShowInTaskbar=false
+    };
 }

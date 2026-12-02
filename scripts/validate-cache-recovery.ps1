@@ -1,7 +1,9 @@
-param([Parameter(Mandatory)][string]$AppPath)
+param([Parameter(Mandatory)][string]$AppPath,[string]$ReportDirectory)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $app=(Resolve-Path -LiteralPath $AppPath).Path
+if(!$ReportDirectory){$ReportDirectory=Join-Path $root 'docs/validation'}
+New-Item -ItemType Directory -Force -Path $ReportDirectory|Out-Null
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 # Reuse only the PID-scoped native helper, without executing the broader smoke.
@@ -9,7 +11,6 @@ $helper=[regex]::Match((Get-Content (Join-Path $PSScriptRoot 'smoke-desktop.ps1'
 Add-Type $helper
 $checks=[Collections.Generic.List[object]]::new()
 $cases=[Collections.Generic.List[object]]::new()
-$cursor=[DesktopAudit]::Cursor()
 function Check($name,$passed){$checks.Add(@{name=$name;passed=[bool]$passed});if(!$passed){throw "Failed: $name"}}
 function Owned($role){@([DesktopAudit]::Windows($process.Id)|Where-Object {$_.Visible -and $_.Title -eq ('大工课表 · '+$role)})|Select-Object -First 1}
 function Wait-For([scriptblock]$condition,$label){
@@ -43,7 +44,21 @@ function Export-Report($destination){
  Invoke-Control '设置' '导出脱敏诊断';Wait-For {AnyWindow '导出脱敏诊断'} 'diagnostic dialog'
  $dialog=AnyWindow '导出脱敏诊断'
  if(![OwnedDialogCancel]::SetFileName([intptr]$dialog.Hwnd,$process.Id,$destination) -or ![OwnedDialogCancel]::Save([intptr]$dialog.Hwnd,$process.Id)){throw 'Owned export dialog unavailable'}
- Wait-For {Test-Path -LiteralPath $destination} 'diagnostic report'
+ # The native save dialog may briefly create a write-test file at this path.
+ # Accept the app's completed report once it can be read and parsed.
+ $deadline=[datetime]::UtcNow.AddSeconds(12)
+ while([datetime]::UtcNow -lt $deadline){
+  try{
+   $text=[IO.File]::ReadAllText($destination)
+   if($text){
+    $diagnostic=ConvertFrom-Json -InputObject $text
+    if($diagnostic.diagnosticVersion){return @{text=$text;diagnostic=$diagnostic}}
+   }
+  }catch [IO.IOException]{}
+  if($process.HasExited){throw 'Process exited during diagnostic export'}
+  Start-Sleep -Milliseconds 35
+ }
+ throw 'Timed out: completed diagnostic report'
 }
 $process=$null;$locked=$null
 try {
@@ -72,8 +87,8 @@ try {
    Check "$mode import-admission" ((Named (Element '设置') '导入 JSON').Current.IsEnabled -eq !$readOnly)
    Check "$mode retry-admission" ((Named (Element '设置') '重新读取缓存').Current.IsEnabled -eq $readOnly)
    Check "$mode no-worker-on-start" (@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='DlutTimetable.AuthWorker.exe'").Count -eq 0)
-   $report=Join-Path $taskRoot ($mode+'-diagnostic.json');Export-Report $report
-   $text=Get-Content -LiteralPath $report -Raw;$diagnostic=$text|ConvertFrom-Json
+   $report=Export-Report (Join-Path $taskRoot ($mode+'-diagnostic.json'))
+   $text=$report.text;$diagnostic=$report.diagnostic
    Check "$mode report-state" ($diagnostic.ui.cacheReadable -eq !$readOnly)
    Check "$mode report-omits-source-content" (!$text.Contains('Private') -and !$text.Contains($directory))
    Check "$mode original-database-preserved" ($before -ceq (Get-FileHash -LiteralPath $database).Hash)
@@ -98,9 +113,9 @@ try {
  $null=$process.Handle
  Check 'background-startup-failure-exits-without-modal-dialog' ($process.WaitForExit(5000) -and $process.ExitCode -eq 1)
  Check 'background-startup-failure-preserves-source' ([IO.File]::ReadAllText($blocked) -eq 'original');Stop-Case
- @{capturedAtUtc=[DateTimeOffset]::UtcNow.ToString('O');checks=$checks;cases=$cases;scope='Isolated synthetic corrupt/future/unreadable fixtures, external repair uses real-app empty schema. No personal data or startup registration changes.'}|ConvertTo-Json -Depth 5|Set-Content (Join-Path $root 'docs/validation/cache-recovery-ui.json') -Encoding utf8
+ @{capturedAtUtc=[DateTimeOffset]::UtcNow.ToString('O');checks=$checks;cases=$cases;scope='Isolated synthetic corrupt/future/unreadable fixtures, external repair uses real-app empty schema. No personal data or startup registration changes.'}|ConvertTo-Json -Depth 5|Set-Content (Join-Path $ReportDirectory 'cache-recovery-ui.json') -Encoding utf8
  Write-Output "Cache recovery: $($checks.Count) checks passed."
 } catch {
- @{error=$_.Exception.ToString();checks=$checks;cases=$cases;mode=$mode;taskDirectory=$taskRoot}|ConvertTo-Json -Depth 5|Set-Content (Join-Path $root 'docs/validation/cache-recovery-failure.json') -Encoding utf8
+ @{error=$_.Exception.ToString();checks=$checks;cases=$cases;mode=$mode;taskDirectory=$taskRoot}|ConvertTo-Json -Depth 5|Set-Content (Join-Path $ReportDirectory 'cache-recovery-failure.json') -Encoding utf8
  throw
-} finally {if($locked){$locked.Dispose()};Stop-Case;[DesktopAudit]::Move($cursor[0],$cursor[1])}
+} finally {if($locked){$locked.Dispose()};Stop-Case}

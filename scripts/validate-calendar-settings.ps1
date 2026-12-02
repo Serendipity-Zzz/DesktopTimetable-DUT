@@ -1,5 +1,9 @@
+param([string]$AppPath,[string]$ReportFile)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
+if(!$ReportFile){$ReportFile=Join-Path $root 'docs/validation/calendar-settings-ui.json'}
+$ReportFile=[IO.Path]::GetFullPath($ReportFile)
+New-Item -ItemType Directory -Force -Path (Split-Path $ReportFile -Parent)|Out-Null
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type ([regex]::Match((Get-Content (Join-Path $PSScriptRoot 'smoke-desktop.ps1') -Raw),"(?s)Add-Type @'\r?\n(.*?)\r?\n'@").Groups[1].Value)
@@ -16,11 +20,12 @@ function Exit-Owned {
  $settings=Ui (Own '大工课表 · 设置')
  (Named $settings '通用').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
  (Named $settings '退出程序').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
- if(!$process.WaitForExit(10000)){throw 'Calendar fixture desktop did not exit'}
+ if(!$process.WaitForExit(10000) -or $process.ExitCode -ne 0){throw 'Calendar fixture desktop did not exit normally'}
 }
 $data=Join-Path $root ('artifacts/calendar-settings-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $data|Out-Null
 $app=Join-Path $root 'src/DlutTimetable.Desktop/bin/Release/net10.0-windows10.0.19041.0/DlutTimetable.Desktop.dll'
+if($AppPath){$app=(Resolve-Path -LiteralPath $AppPath).Path}
 $dotnet=Join-Path $root '.tools/dotnet/dotnet.exe'
 $process=Start-Process -FilePath $dotnet -ArgumentList @(('"'+$app+'"'),'--data-directory',('"'+$data+'"')) -WindowStyle Hidden -PassThru
 try {
@@ -69,6 +74,7 @@ try {
  (Named (Ui $gear) '设置').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
  $settingsWindow=Wait-For {Own '大工课表 · 设置'}
  if(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='DlutTimetable.AuthWorker.exe'"){throw 'Local calendar operation opened school browser'}
- [ordered]@{passed=$true;scope='Isolated fictional JSON import, no personal cache or school requests';savedPreference=$true;persistedAcrossRestart=$true;editorReloadedPreference=$true;resetRestoredSource=$true;sourceDatabaseBytesUnchanged=$true;settingsCloseKeptNativeBallAlive=$true;singleInstanceRestoredTimetable=$true;noSchoolBrowser=$true;checkedAt=[DateTimeOffset]::Now.ToString('O')}|ConvertTo-Json|Set-Content (Join-Path $root 'docs/validation/calendar-settings-ui.json') -Encoding utf8
- Get-Content (Join-Path $root 'docs/validation/calendar-settings-ui.json')
+ Exit-Owned
+ [ordered]@{passed=$true;scope='Isolated fictional JSON import, no personal cache or school requests';savedPreference=$true;persistedAcrossRestart=$true;editorReloadedPreference=$true;resetRestoredSource=$true;sourceDatabaseBytesUnchanged=$true;settingsCloseKeptNativeBallAlive=$true;singleInstanceRestoredTimetable=$true;noSchoolBrowser=$true;normalExit=$true;checkedAt=[DateTimeOffset]::Now.ToString('O')}|ConvertTo-Json|Set-Content -LiteralPath $ReportFile -Encoding utf8
+ Get-Content -LiteralPath $ReportFile
 } finally {if(!$process.HasExited){Exit-Owned}}

@@ -5,16 +5,26 @@ param(
  [ValidateSet('ClearFrosted','LiquidEdge','Solid')][string]$Material='ClearFrosted',
  [ValidateRange(0,30)][int]$SettingsCycles=0,
  [ValidateRange(0,50)][int]$WeekChanges=0,
+ [ValidateRange(0,30)][int]$MaterialCycles=0,
+ [ValidateRange(0,100)][int]$SceneCycles=0,
  [switch]$VerifySettingsPages,
  [switch]$VerifySettingsRetry,
- [switch]$CaptureHeapDump
+ [switch]$CaptureHeapDump,
+ [switch]$InspectResidentMemory,
+ [string]$BuildArtifactsDirectory
 )
 # Local Debug observation only. Never discovers/updates a release or personal session.
 $ErrorActionPreference='Stop'
+if($MaterialCycles -gt 0 -and $Material -ne 'LiquidEdge'){throw 'Material cycles require the LiquidEdge fixture to start and end in the same GPU-backed presentation.'}
 $root=Split-Path $PSScriptRoot -Parent
 $dotnet=Join-Path $root '.tools/dotnet/dotnet.exe'
 $application=Join-Path $root 'src/DlutTimetable.Desktop/bin/Debug/net10.0-windows10.0.19041.0/DlutTimetable.Desktop.exe'
 $fixture=Join-Path $root 'tools/ResourceFixture/bin/Debug/net10.0/ResourceFixture.dll'
+if($BuildArtifactsDirectory){
+ $buildArtifacts=(Resolve-Path -LiteralPath $BuildArtifactsDirectory).ProviderPath
+ $application=Join-Path $buildArtifacts 'bin/DlutTimetable.Desktop/debug/DlutTimetable.Desktop.exe'
+ $fixture=Join-Path $buildArtifacts 'bin/ResourceFixture/debug/ResourceFixture.dll'
+}
 if(!(Test-Path -LiteralPath $application) -or !(Test-Path -LiteralPath $fixture)){
  throw 'Build the solution and tools/ResourceFixture in Debug before measuring.'
 }
@@ -30,9 +40,6 @@ Copy-Item -LiteralPath (Split-Path $buildApplication -Parent) -Destination $appD
 $application=Join-Path $appDirectory 'DlutTimetable.Desktop.exe'
 $database=Join-Path $data 'timetable.db'
 $before=(Get-FileHash -LiteralPath $database).Hash
-$startupKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-function StartupValue{(Get-ItemProperty -LiteralPath $startupKey -Name DLUTDesktopTimetable -ErrorAction SilentlyContinue).DLUTDesktopTimetable}
-$startupBefore=StartupValue
 Add-Type @'
 using System;using System.Collections.Generic;using System.Runtime.InteropServices;using System.Text;
 public static class ReviewWindows {
@@ -53,11 +60,13 @@ public static class ReviewWindows {
  static void Send(int pid,string name,uint message,UIntPtr w,IntPtr l){var h=Find(pid,name);if(h==IntPtr.Zero)throw new InvalidOperationException("Owned control missing: "+name);
   GetWindowThreadProcessId(h,out var owner);if(owner!=(uint)pid)throw new InvalidOperationException("Window owner changed");
   if(SendMessageTimeoutW(h,message,w,l,3,3000,out var result)==IntPtr.Zero)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());}
- public static void OpenSettings(int pid){var point=new IntPtr((10<<16)|10);Send(pid,"大工课表 · 按钮0",0x201,new UIntPtr(1),point);Send(pid,"大工课表 · 按钮0",0x202,UIntPtr.Zero,point);}
+ public static void ClickCommand(int pid,int index){var title="大工课表 · 按钮"+index;var point=new IntPtr((10<<16)|10);
+  Send(pid,title,0x201,new UIntPtr(1),point);Send(pid,title,0x202,UIntPtr.Zero,point);}
+ public static void OpenSettings(int pid)=>ClickCommand(pid,0);
  public static void CloseSettings(int pid)=>Send(pid,"大工课表 · 设置",0x10,UIntPtr.Zero,IntPtr.Zero);
  public static IntPtr SettingsWindow(int pid)=>Find(pid,"大工课表 · 设置");
  public static IntPtr TimetableWindow(int pid)=>Find(pid,"大工课表 · 周课表");
- public static void TogglePin(int pid){var point=new IntPtr((10<<16)|10);Send(pid,"大工课表 · 按钮3",0x201,new UIntPtr(1),point);Send(pid,"大工课表 · 按钮3",0x202,UIntPtr.Zero,point);}
+ public static void TogglePin(int pid)=>ClickCommand(pid,3);
 
 }
 '@
@@ -86,7 +95,19 @@ $verifiedPages=[Collections.Generic.List[string]]::new()
 $settingsWriteBeforeCycles=$null;$settingsWriteAfterCycles=$null
 $settingsRetry=$null
 $heapDump=$null
+$residentMemoryReport=$null
 $completedWeekChanges=0
+$completedMaterialCycles=0
+$completedSceneCycles=0
+$materialSamples=[Collections.Generic.List[object]]::new()
+function SendReviewCommand([byte]$command){
+ if($process.HasExited -or $process.StartTime.ToUniversalTime().Ticks -ne ([datetimeoffset]$owner.rootStartedUtc).UtcTicks -or $process.Path -ne $application){throw 'Owned process identity changed'}
+ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+ $scope=$sid+[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($data)).ToUpperInvariant()
+ $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($scope)))
+ $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','DlutTimetable-'+$hash.Substring(0,24),[IO.Pipes.PipeDirection]::Out)
+ try{$pipe.Connect(3000);$pipe.WriteByte($command);$pipe.Flush()}finally{$pipe.Dispose()}
+}
 function ReadReviewSettings{
  $stream=[IO.File]::Open((Join-Path $data 'settings.json'),[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
  $reader=[IO.StreamReader]::new($stream)
@@ -167,6 +188,77 @@ function CycleSnapshot([string]$phase){
  $process.Refresh()
  $cycleSamples.Add(@{phase=$phase;utc=[datetimeoffset]::UtcNow.ToString('O');privateBytes=$process.PrivateMemorySize64;workingSetBytes=$process.WorkingSet64;
    handles=$process.HandleCount;threads=$process.Threads.Count;gdi=[ReviewWindows]::GetGuiResources($process.Handle,0);user=[ReviewWindows]::GetGuiResources($process.Handle,1)})
+}
+function WaitReviewScene([int]$state,[string]$title,[bool]$panel,[bool]$edge){
+ WaitReview {
+  $titles=[ReviewWindows]::VisibleTitles($process.Id)
+  if($titles -notcontains $title -or ($titles -contains '大工课表 · 周课表') -ne $panel -or
+     ($titles -contains '大工课表 · GPU 边缘') -ne $edge){return $false}
+  try{(ReadReviewSettings).state -eq $state}catch [IO.IOException]{$false}
+ } ('Owned scene did not settle: '+$title+' / '+$state)
+}
+function SceneCycle([int]$cycle){
+ $liquid=$Material -eq 'LiquidEdge'
+ [ReviewWindows]::TogglePin($process.Id)
+ WaitReviewScene 1 '大工课表 · 按钮1' $true $liquid
+ [ReviewWindows]::ClickCommand($process.Id,1)
+ WaitReviewScene 2 '大工课表 · 侧边条' $false $false
+ CycleSnapshot ('scene-{0}-edge' -f $cycle)
+ SendReviewCommand 1
+ WaitReviewScene 0 '大工课表 · 按钮2' $true $liquid
+ [ReviewWindows]::ClickCommand($process.Id,2)
+ WaitReviewScene 3 '大工课表 · 悬浮球' $false $false
+ CycleSnapshot ('scene-{0}-ball' -f $cycle)
+ SendReviewCommand 1
+ WaitReviewScene 0 '大工课表 · 按钮3' $true $liquid
+ CycleSnapshot ('scene-{0}-restored' -f $cycle)
+}
+function FindReviewControl($element,[string]$name,$patternAvailable){
+ $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$name)
+ if($patternAvailable){
+  $condition=[System.Windows.Automation.AndCondition]::new($condition,
+   [System.Windows.Automation.PropertyCondition]::new($patternAvailable,$true))
+ }
+ $element.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+}
+function MaterialCycle([int]$cycle){
+ Add-Type -AssemblyName UIAutomationClient
+ Add-Type -AssemblyName UIAutomationTypes
+ [ReviewWindows]::OpenSettings($process.Id)
+ WaitReview { [ReviewWindows]::SettingsWindow($process.Id) -ne [IntPtr]::Zero } 'Settings did not open'
+ $window=[System.Windows.Automation.AutomationElement]::FromHandle([ReviewWindows]::SettingsWindow($process.Id))
+ $selectionItem=[System.Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty
+ $expandable=[System.Windows.Automation.AutomationElement]::IsExpandCollapsePatternAvailableProperty
+ (FindReviewControl $window '材质与配色' $selectionItem).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+ WaitReview { $null -ne (FindReviewControl $window '背景材质' $expandable) } 'Material selector did not load'
+ $combo=FindReviewControl $window '背景材质' $expandable
+ $expand=$combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+ $choices=[ordered]@{Solid='实色';ClearFrosted='轻透磨砂';LiquidEdge='液态边缘'}
+ foreach($kind in $choices.Keys){
+  $expand.Expand()
+  $name=$choices[$kind]
+  WaitReview { $null -ne (FindReviewControl $combo $name) } ('Material choice unavailable: '+$kind)
+  $item=FindReviewControl $combo $name
+  $selection=$null
+  for($depth=0;$depth -lt 5 -and $item;$depth++){
+   if($item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)){break}
+   $item=[System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($item)
+  }
+  if(!$selection){throw ('Material selection provider unavailable: '+$kind)}
+  $selection.Select();$expand.Collapse()
+  WaitReview {try{(ReadReviewSettings).material -eq $kind}catch [IO.IOException]{$false}} ('Material did not persist: '+$kind)
+  $expectedEdge=$kind -eq 'LiquidEdge'
+  WaitReview { ([ReviewWindows]::VisibleTitles($process.Id) -contains '大工课表 · GPU 边缘') -eq $expectedEdge } ('Unexpected GPU edge state: '+$kind)
+  $phase=('material-{0}-{1}' -f $cycle,$kind)
+  CycleSnapshot $phase
+  $gpu=@(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -Property Name,DedicatedUsage,SharedUsage -ErrorAction SilentlyContinue |
+   Where-Object {$_.Name -match ('^pid_'+$process.Id+'_')})
+  $materialSamples.Add(@{phase=$phase;kind=$kind;edgeVisible=$expectedEdge;
+   gpuDedicatedBytes=if($gpu.Count){[long](($gpu|Measure-Object DedicatedUsage -Sum).Sum)}else{$null};
+   gpuSharedBytes=if($gpu.Count){[long](($gpu|Measure-Object SharedUsage -Sum).Sum)}else{$null}})
+ }
+ [ReviewWindows]::CloseSettings($process.Id)
+ WaitReview { [ReviewWindows]::SettingsWindow($process.Id) -eq [IntPtr]::Zero } 'Settings did not close after material cycle'
 }
 function SettingsCycle([bool]$visit=$false){
  $until=[datetime]::UtcNow.AddSeconds(10)
@@ -251,6 +343,18 @@ try{
   $settingsWriteAfterCycles=[IO.File]::GetLastWriteTimeUtc((Join-Path $data 'settings.json'))
   Write-Output ('Completed '+$completedCycles+' isolated settings cycles; starting resource sampling')
  }
+ if($MaterialCycles -gt 0){
+  for($i=1;$i -le $MaterialCycles;$i++){MaterialCycle $i;$completedMaterialCycles++}
+  for($i=0;$i -lt 30;$i++){Start-Sleep -Seconds 2;CycleSnapshot 'material-settled'}
+  Write-Output ('Completed '+$completedMaterialCycles+' isolated material cycles; starting resource sampling')
+ }
+ if($SceneCycles -gt 0){
+  SendReviewCommand 1
+  WaitReviewScene 0 '大工课表 · 按钮3' $true ($Material -eq 'LiquidEdge')
+  for($i=1;$i -le $SceneCycles;$i++){SceneCycle $i;$completedSceneCycles++}
+  for($i=0;$i -lt 30;$i++){Start-Sleep -Seconds 2;CycleSnapshot 'scene-settled'}
+  Write-Output ('Completed '+$completedSceneCycles+' isolated scene cycles; starting resource sampling')
+ }
  & (Join-Path $PSScriptRoot 'measure-resource-budget.ps1') -RootProcessId $process.Id -ExpectedProcessName DlutTimetable.Desktop `
    -WarmupSeconds $WarmupSeconds -SampleSeconds $SampleSeconds -IntervalSeconds $IntervalSeconds -OutputDirectory $owner.measurementDirectory
  $summaryPath=Join-Path $owner.measurementDirectory 'summary.json'
@@ -258,6 +362,11 @@ try{
  if(!$summary -or !$summary.completedRequestedDuration -or $summary.readFailures -gt 0){throw 'Incomplete resource observation'}
  if($Material -eq 'LiquidEdge' -and !([ReviewWindows]::VisibleTitles($process.Id) -contains '大工课表 · GPU 边缘')){
   throw 'GPU edge was no longer active at the end of observation'
+ }
+ if($InspectResidentMemory){
+  $residentMemoryReport=Join-Path $directory 'resident-memory.json'
+  & (Join-Path $PSScriptRoot 'inspect-resident-modules.ps1') -RootProcessId $owner.rootPid `
+    -ExpectedStartUtc $owner.rootStartedUtc -ExpectedExecutable $application -OutputFile $residentMemoryReport -Regions
  }
  if($CaptureHeapDump){
   # Diagnostic capture happens AFTER resource samples. It may suspend this
@@ -280,24 +389,22 @@ finally{
  # This does not invoke UIA, terminate a process, or send input to any other HWND.
  try{
   if(!$process.HasExited){
-   if($process.StartTime.ToUniversalTime().Ticks -ne ([datetimeoffset]$owner.rootStartedUtc).UtcTicks -or $process.Path -ne $application){throw 'Owned process identity changed'}
-   $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-   $scope=$sid+[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($data)).ToUpperInvariant()
-   $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($scope)))
-   $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','DlutTimetable-'+$hash.Substring(0,24),[IO.Pipes.PipeDirection]::Out)
-   try{$pipe.Connect(3000);$pipe.WriteByte(2);$pipe.Flush()}finally{$pipe.Dispose()}
+   SendReviewCommand 2
    $normalExit=$process.WaitForExit(15000) -and $process.ExitCode -eq 0
   }
  }catch{if(!$failure){$failure='Graceful exit failed: '+$_.Exception.GetType().Name}}
  $report=[ordered]@{
   owner=$owner;failure=$failure;normalExit=$normalExit;retainedForInspection=(!$process.HasExited);
-  databaseUnchanged=((Get-FileHash -LiteralPath $database).Hash -eq $before);startupUnchanged=((StartupValue) -ceq $startupBefore);
+  databaseUnchanged=((Get-FileHash -LiteralPath $database).Hash -eq $before);startupRegistrationExercised=$false;
   gpuObservedAtStart=$gpuObserved;summary=$summary;formalResourceAcceptance=$false;
   settingsCyclesRequested=$SettingsCycles;settingsCyclesCompleted=$completedCycles;settingsWarmupCycles=$settingsWarmupCycles;cycleSamples=$cycleSamples.ToArray();
   verifiedSettingsPages=$verifiedPages.ToArray();
   settingsRetry=$settingsRetry;
   heapDump=$heapDump;
+  residentMemoryReport=$residentMemoryReport;
   weekChangesRequested=$WeekChanges;weekChangesCompleted=$completedWeekChanges;
+  materialCyclesRequested=$MaterialCycles;materialCyclesCompleted=$completedMaterialCycles;materialSamples=$materialSamples.ToArray();
+  sceneCyclesRequested=$SceneCycles;sceneCyclesCompleted=$completedSceneCycles;
   settingsFileUnchangedDuringCycles=$(if($null -ne $settingsWriteBeforeCycles){$settingsWriteBeforeCycles -eq $settingsWriteAfterCycles}else{$null});
   scope='Unreleased Debug build, isolated validated synthetic cache, no demo mode or school requests. Actual display environment; not the prescribed Release hardware matrix.'
  }
@@ -306,4 +413,4 @@ finally{
  Write-Output ('Review measurement report: '+(Join-Path $directory 'report.json'))
  $process.Dispose()
 }
-if($failure -or !$normalExit -or !$report.databaseUnchanged -or !$report.startupUnchanged -or !$report.buildUnchanged){throw 'Review observation incomplete; inspect its report and owner, without restarting any retained process.'}
+if($failure -or !$normalExit -or !$report.databaseUnchanged -or !$report.buildUnchanged){throw 'Review observation incomplete; inspect its report and owner, without restarting any retained process.'}

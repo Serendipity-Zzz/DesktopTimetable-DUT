@@ -198,13 +198,15 @@ internal sealed class GpuEdgeRenderer:IDisposable
             try{context.ExecuteCommandList(commands,true);swapChain!.Present(0,PresentFlags.None).CheckError();}
             finally{protection.Leave();}
         }
-        if(!bound)
+        var firstDraw = !bound;
+        if(firstDraw)
         {
             bind(swapChain.NativePointer);
             if(disposed){bind(0);return;}
             bound=true;startup?.Stop();startup=null;
         }
-        Draws++;lastDraw=Stopwatch.GetTimestamp();changed();
+        Draws++;lastDraw=Stopwatch.GetTimestamp();
+        if(firstDraw)changed();
     }
     public void Detach(){if(bound){bind(0);bound=false;}}
     public void Dispose()

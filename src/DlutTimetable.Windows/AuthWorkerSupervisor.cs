@@ -100,7 +100,7 @@ public sealed class AuthWorkerSupervisor(string executable,Func<AccountGeneratio
             finally
             {
                 if(job is not null)
-                {try {reaped=job.ActiveProcessCount();forced|=reaped>0;}finally {job.Dispose();}}
+                {try {reaped=job.RemainingDescendantCount(process.Id);forced|=reaped>0;}finally {job.Dispose();}}
                 ActiveProcessId=null;
             }
         }

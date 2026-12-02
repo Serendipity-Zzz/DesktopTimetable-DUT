@@ -1,7 +1,12 @@
-param([Parameter(Mandatory)][int]$RootProcessId,[string]$ExpectedProcessName='DlutTimetable.Desktop',[Parameter(Mandatory)][string]$OutputFile,[switch]$Regions)
+param([Parameter(Mandatory)][int]$RootProcessId,[string]$ExpectedProcessName='DlutTimetable.Desktop',
+ [datetimeoffset]$ExpectedStartUtc,[string]$ExpectedExecutable,[Parameter(Mandatory)][string]$OutputFile,[switch]$Regions)
 $ErrorActionPreference='Stop'
 $process=Get-Process -Id $RootProcessId
-if($process.ProcessName -cne $ExpectedProcessName){$process.Dispose();throw 'Module inspection identity mismatch'}
+if($process.ProcessName -cne $ExpectedProcessName -or
+   ($PSBoundParameters.ContainsKey('ExpectedStartUtc') -and $process.StartTime.ToUniversalTime().Ticks -ne $ExpectedStartUtc.UtcTicks) -or
+   ($ExpectedExecutable -and $process.MainModule.FileName -ne $ExpectedExecutable)){
+ $process.Dispose();throw 'Module inspection identity mismatch'
+}
 Add-Type @'
 using System;using System.ComponentModel;using System.Runtime.InteropServices;
 public static class ResidentModuleRead {

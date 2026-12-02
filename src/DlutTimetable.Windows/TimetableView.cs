@@ -15,6 +15,7 @@ public sealed class TimetableView : FrameworkElement
     private readonly VisualCollection layers;
     private readonly DrawingVisual background = new(), foreground = new();
     private MaterialFrame? material;
+    private bool backgroundDrawn;
     private bool liveBackdrop,liveDark;
     private Color fallbackBackground=Color.FromRgb(243,244,246),fallbackInk=GlassAppearance.DarkInk;
     private bool highContrast;
@@ -96,6 +97,7 @@ public sealed class TimetableView : FrameworkElement
     }
     private void DrawBackground()
     {
+        backgroundDrawn=true;
         using var dc = background.RenderOpen();
         if(liveBackdrop)return;
         dc.DrawRoundedRectangle(Brush(fallbackBackground), null, new(0,0,780,468),18,18);
@@ -190,13 +192,18 @@ public sealed class TimetableView : FrameworkElement
     private void ChangePage(int delta) { Page = Math.Clamp(Page + delta, 0, Pages - 1); UpdateAutomationName(); InvalidateVisual(); }
     public void RefreshClock()
     {
-        var previousDate=SchoolCalendar.ShanghaiDate(projectionInstant);
-        var previousStatus=TodayStatus();
+        var previousLocal=SchoolCalendar.ShanghaiTime(projectionInstant);
         projectionInstant=clock.GetUtcNow();
+        var local=SchoolCalendar.ShanghaiTime(projectionInstant);
+        var date=DateOnly.FromDateTime(local);
+        var sameDate=date==DateOnly.FromDateTime(previousLocal);
+        if(sameDate && local>=previousLocal && (todayProjection?.NextChange is not {} boundary || TimeOnly.FromDateTime(local)<boundary))return;
+
+        var previousStatus=TodayStatus();
         var weekChanged = false;
         if (DisplayTerm is {} term)
         {
-            var teachingWeek = SchoolCalendar.TeachingWeek(term, SchoolCalendar.ShanghaiDate(projectionInstant));
+            var teachingWeek = SchoolCalendar.TeachingWeek(term, date);
             if (teachingWeek != currentTeachingWeek)
             {
                 currentTeachingWeek = teachingWeek;
@@ -211,7 +218,7 @@ public sealed class TimetableView : FrameworkElement
         }
         todayProjection=dataset is null?null:TimetableProjector.Today(dataset,projectionInstant,calendar);
         // Retain text/cards when neither today's column nor its status changed.
-        if(!weekChanged && previousDate==SchoolCalendar.ShanghaiDate(projectionInstant) && previousStatus==TodayStatus())return;
+        if(!weekChanged && sameDate && previousStatus==TodayStatus())return;
         UpdateAutomationName();InvalidateVisual();
         if (weekChanged) WeekChanged?.Invoke(Week);
     }
@@ -313,11 +320,25 @@ public sealed class TimetableView : FrameworkElement
         { MaxTextWidth = width, MaxTextHeight = Math.Max(height, size * 1.16), LineHeight = size * 1.16, Trimming = TextTrimming.CharacterEllipsis,TextAlignment=alignment };
         dc.DrawText(text, new(x, y));
     }
+    private Brush DrawTodayHighlight(DrawingContext dc,Rect bounds,double radius)
+    {
+        if(highContrast)
+        {
+            dc.DrawRoundedRectangle(SystemColors.HighlightBrush,null,bounds,radius,radius);
+            return SystemColors.HighlightTextBrush;
+        }
+        var accent=Color.FromRgb(57,123,209);
+        const double tint=.18;
+        var guard=textProtection.Solve(((SolidColorBrush)surfaceInk).Color,ForegroundOpacity,surfacePaint.Over(accent,tint));
+        dc.DrawRoundedRectangle(Brush(accent,tint),null,bounds,radius,radius);
+        dc.DrawRoundedRectangle(Brush(guard.Veil,guard.Opacity),new Pen(Brush(accent),1),bounds,radius,radius);
+        return Brush(guard.Ink);
+    }
     protected override void OnRender(DrawingContext ignored)
     {
         RenderCount++;
         using var dc = foreground.RenderOpen();
-        DrawBackground();
+        if(!backgroundDrawn)DrawBackground();
         hitAreas.Clear(); conflictAreas.Clear();
         dc.DrawRoundedRectangle(null, new Pen(highContrast?Brush(fallbackInk):Brush(Color.FromRgb(155,183,216),0.72), 0.8), new(0.5, 0.5, 779, 467), 18, 18);
         var today = SchoolCalendar.ShanghaiDate(projectionInstant);
@@ -329,11 +350,8 @@ public sealed class TimetableView : FrameworkElement
         Text(dc, d is null ? "大工课表" : $"第 {Week} 周", 30, 10, 65, 13, bold: true);
         Text(dc, dates is null ? "等待导入" : $"{dates[0]:MM.dd}—{dates[6]:MM.dd}", 100, 12, 74, 10.5);
         dc.DrawLine(navigation, new(177, 14), new(182, 18)); dc.DrawLine(navigation, new(182, 18), new(177, 22));
-        var todayAccent=highContrast?SystemColors.HighlightColor:Color.FromRgb(57,123,209);
-        var todayInk=highContrast?SystemColors.HighlightTextColor:
-            TextContrast.Ratio(Colors.White,todayAccent)>=TextContrast.Ratio(Colors.Black,todayAccent)?Colors.White:Colors.Black;
-        dc.DrawRoundedRectangle(Brush(todayAccent),null,TodayButtonBounds,8,8);
-        Text(dc,$"今天  {today:MM.dd}",194,12,100,12,Brush(todayInk),height:14,bold:true,alignment:TextAlignment.Center);
+        var todayInk=DrawTodayHighlight(dc,TodayButtonBounds,8);
+        Text(dc,$"今天  {today:MM.dd}",194,12,100,12,todayInk,height:14,bold:true,alignment:TextAlignment.Center);
         if (Pages > 1)
         {
             Text(dc,$"{Page+1} / {Pages}",562,12,38,10.5);
@@ -349,12 +367,9 @@ public sealed class TimetableView : FrameworkElement
             var x = 38 + day * column;
             if (isToday)
             {
-                var accent=highContrast?SystemColors.HighlightColor:Color.FromRgb(57,123,209);
-                var ink=highContrast?SystemColors.HighlightTextColor:
-                    TextContrast.Ratio(Colors.White,accent)>=TextContrast.Ratio(Colors.Black,accent)?Colors.White:Colors.Black;
-                dc.DrawRoundedRectangle(Brush(accent),null,new(x+4,41,column-8,23),7,7);
+                var ink=DrawTodayHighlight(dc,new(x+4,41,column-8,23),7);
                 var todayLabel=dates is null?names[day]:$"今天 · {names[day]} {dates[day].Day}";
-                Text(dc,todayLabel,x+5,46,column-10,10.5,Brush(ink),height:14,bold:true,alignment:TextAlignment.Center);
+                Text(dc,todayLabel,x+5,46,column-10,10.5,ink,height:14,bold:true,alignment:TextAlignment.Center);
             }
             else
             {

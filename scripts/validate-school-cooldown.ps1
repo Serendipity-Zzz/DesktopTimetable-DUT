@@ -1,5 +1,9 @@
+param([string]$AppPath,[string]$ReportFile)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
+if(!$ReportFile){$ReportFile=Join-Path $root 'docs/validation/school-cooldown-ui.json'}
+$ReportFile=[IO.Path]::GetFullPath($ReportFile)
+New-Item -ItemType Directory -Force -Path (Split-Path $ReportFile -Parent)|Out-Null
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type ([regex]::Match((Get-Content (Join-Path $PSScriptRoot 'smoke-desktop.ps1') -Raw),"(?s)Add-Type @'\r?\n(.*?)\r?\n'@").Groups[1].Value)
@@ -18,13 +22,14 @@ function Exit-Owned($process){
  $settings=Settings $process.Id
  (Named $settings '通用').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
  (Named $settings '退出程序').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
- if(!$process.WaitForExit(10000)){throw 'Cooldown fixture desktop did not exit'}
+ if(!$process.WaitForExit(10000) -or $process.ExitCode -ne 0){throw 'Cooldown fixture desktop did not exit normally'}
 }
 $data=Join-Path $root ('artifacts/school-cooldown-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $data|Out-Null
 $deadline=[DateTimeOffset]::UtcNow.AddSeconds(20)
 @{schemaVersion=1;state=3;ballX=30;ballY=30;schoolRetryAfterUtc=$deadline.ToString('O')}|ConvertTo-Json|Set-Content (Join-Path $data 'settings.json') -Encoding utf8NoBOM
 $app=Join-Path $root 'src/DlutTimetable.Desktop/bin/Release/net10.0-windows10.0.19041.0/DlutTimetable.Desktop.dll'
+if($AppPath){$app=(Resolve-Path -LiteralPath $AppPath).Path}
 $dotnet=Join-Path $root '.tools/dotnet/dotnet.exe'
 $process=$null
 try {
@@ -49,6 +54,7 @@ try {
  if([DateTimeOffset]::UtcNow -lt $deadline){throw 'Refresh was enabled before server deadline'}
  if((ById (Settings $process.Id) 'SchoolDataSummary').Current.Name -match '限制刷新'){throw 'Expired cooldown hint remained'}
  if(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='DlutTimetable.AuthWorker.exe'"){throw 'Cooldown expiry automatically opened school browser'}
- [ordered]@{passed=$true;scope='Isolated settings with a fictional server deadline; no school request or personal cache';blockedUntilDeadline=$true;survivedSettingsWriteAndRestart=$true;reenabledOnExpiry=$true;expiryDidNotFetch=$true;checkedAt=[DateTimeOffset]::Now.ToString('O')}|ConvertTo-Json|Set-Content (Join-Path $root 'docs/validation/school-cooldown-ui.json') -Encoding utf8
- Get-Content (Join-Path $root 'docs/validation/school-cooldown-ui.json')
+ Exit-Owned $process
+ [ordered]@{passed=$true;scope='Isolated settings with a fictional server deadline; no school request or personal cache';blockedUntilDeadline=$true;survivedSettingsWriteAndRestart=$true;reenabledOnExpiry=$true;expiryDidNotFetch=$true;normalExit=$true;checkedAt=[DateTimeOffset]::Now.ToString('O')}|ConvertTo-Json|Set-Content -LiteralPath $ReportFile -Encoding utf8
+ Get-Content -LiteralPath $ReportFile
 } finally {if($process -and !$process.HasExited){Exit-Owned $process}}

@@ -16,7 +16,6 @@ public interface IPrivateNoteStore
 public enum SyncIntent { Automatic, Manual }
 public enum SyncStatus { Idle, Running, Succeeded, Failed, NeedsLogin, Cancelled, Interrupted }
 public enum AdmissionReason { Admitted, NoAccount, Offline, ImportOnly, AlreadyAttempted, Busy, RateLimited }
-public sealed record SyncContext(string? AccountId, string TermId, bool NetworkAvailable, bool ImportOnly = false);
 public sealed record SyncAdmission(AdmissionReason Reason, DateTimeOffset? RetryAt = null)
 {
     public bool Allowed => Reason == AdmissionReason.Admitted;

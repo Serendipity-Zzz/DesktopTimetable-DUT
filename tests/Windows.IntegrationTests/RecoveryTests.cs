@@ -113,6 +113,94 @@ public sealed class RecoveryTests
         Assert.Equal(focus,GetForegroundWindow());Assert.Empty(failures);
     });
     [Fact]
+    public void TaskbarCreatedReprojectsOnlyTheOwnedSceneAndRebindsItsMaterial()=>Sta(()=>
+    {
+        var display=DisplayLayout.Select(null);
+        var initial=new SceneSnapshot(TimetableState.Locked,EdgePhase.Expanded,
+            new TimetableGeometry(new(display.WorkArea.X+50,display.WorkArea.Y+50),0.8),new(80,80),
+            EdgeDirection.Right,0.5,WindowLevel.Desktop);
+        using var scene=new WindowStateController(initial,TimeProvider.System,action=>action());
+        var commands=0;
+        using var host=new NativeHostGroup(scene,_=>commands++,display.Id);
+        var failures=new List<Exception>();
+        host.Failed+=failures.Add;
+        var binds=0;var releases=0;
+        host.Material.UseLiveBackdrop((_,_)=>binds++,()=>releases++);
+        var preference=new MaterialParameters(MaterialKind.ClearFrosted,BackgroundTransparency:.92);
+        host.Material.Configure(preference);
+        var focus=GetForegroundWindow();
+        host.Show();
+        void Drain()=>System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(()=>{},
+            System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        Drain();
+        var hadLiveBackdrop=host.View.HasLiveBackdrop;
+        var materialStatus=host.Material.Status;
+        var old=Window.GetWindow(host.View);
+        var oldHandle=new WindowInteropHelper(old).Handle;
+        old.Close();
+        Assert.False(NativeMethods.IsWindow(oldHandle));
+        var previousBinds=binds;var previousReleases=releases;
+        var taskbarCreated=NativeMethods.RegisterWindowMessage("TaskbarCreated");
+        Assert.NotEqual(0u,taskbarCreated);
+        // Send to the test observer only, without broadcasting to Explorer.
+        SendMessageW(host.ObserverHandle,checked((int)taskbarCreated),0,0);
+        SendMessageW(host.ObserverHandle,checked((int)taskbarCreated),0,0);
+        Drain();
+        var restored=Window.GetWindow(host.View);
+        Assert.NotSame(old,restored);
+        Assert.True(restored.IsVisible);
+        var hwnd=new WindowInteropHelper(restored).Handle;
+        Assert.Equal(NativeMethods.FindWindow("Progman",null),NativeMethods.GetWindowLongPtr(hwnd,-8));
+        var style=NativeMethods.GetWindowLongPtr(hwnd,-20).ToInt64();
+        Assert.Equal(0,style&8);
+        Assert.NotEqual(0,style&0x20);
+        Assert.Equal(initial.Expanded,scene.Current.Expanded);
+        Assert.Equal(initial.State,scene.Current.State);
+        Assert.Equal(preference,host.Material.Parameters);
+        Assert.Equal(hadLiveBackdrop,host.View.HasLiveBackdrop);
+        Assert.Equal(materialStatus,host.Material.Status);
+        if(hadLiveBackdrop)Assert.True(binds>previousBinds);
+        Assert.True(releases>previousReleases);
+        Assert.Equal(focus,GetForegroundWindow());
+        Assert.Equal(0,commands);
+        Assert.Empty(failures);
+    });
+    [Fact]
+    public void DisplayChangeClampsAnOffMonitorTimetableToTheAvailableWorkArea()=>Sta(()=>
+    {
+        var display=DisplayLayout.Select(null);
+        var area=display.WorkArea;
+        var offMonitor=new TimetableGeometry(new(area.X+area.Width+1000,area.Y+area.Height+1000),1.2);
+        var initial=new SceneSnapshot(TimetableState.Movable,EdgePhase.Expanded,
+            offMonitor,new(80,80),EdgeDirection.Right,0.5,WindowLevel.Desktop);
+        using var scene=new WindowStateController(initial,TimeProvider.System,action=>action());
+        using var host=new NativeHostGroup(scene,_=>{},Guid.Empty.ToString());
+        host.Material.Configure(new(MaterialKind.Solid));
+        var failures=new List<Exception>();
+        host.Failed+=failures.Add;
+        var focus=GetForegroundWindow();
+        host.Show();
+        SendMessageW(host.ObserverHandle,0x7E,0,0);
+        System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(()=>{},
+            System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+
+        var fitted=offMonitor.Fit(area);
+        Assert.Equal(fitted,scene.Current.Expanded);
+        Assert.Equal(TimetableState.Movable,scene.Current.State);
+        Assert.Equal(display.Id,host.DisplayId);
+        var panel=Window.GetWindow(host.View);
+        Assert.True(panel.IsVisible);
+        var hwnd=new WindowInteropHelper(panel).Handle;
+        Assert.True(NativeMethods.GetWindowRect(hwnd,out var bounds));
+        var dpi=display.DpiScale;
+        Assert.Equal((int)Math.Round(fitted.TopLeft.X*dpi),bounds.Left);
+        Assert.Equal((int)Math.Round(fitted.TopLeft.Y*dpi),bounds.Top);
+        Assert.Equal((int)Math.Round(fitted.Width*dpi),bounds.Right-bounds.Left);
+        Assert.Equal((int)Math.Round(fitted.Height*dpi),bounds.Bottom-bounds.Top);
+        Assert.Equal(focus,GetForegroundWindow());
+        Assert.Empty(failures);
+    });
+    [Fact]
     public void ExplicitMaterialRetryRecoversAnUnavailableBackendWithoutChangingPreferences()=>Sta(()=>
     {
         var unavailable=true;var attempts=0;var releases=0;var view=new TimetableView();

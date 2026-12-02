@@ -1,7 +1,13 @@
-param([string]$AppPath,[switch]$DiagnosticsOnly,[switch]$Recovery)
+param([string]$AppPath,[switch]$DiagnosticsOnly,[switch]$Recovery,[string]$ReportFile,[switch]$OfflineFixture)
 if($Recovery){$DiagnosticsOnly=$true}
+if($OfflineFixture -and (!$AppPath -or $DiagnosticsOnly)){throw 'OfflineFixture requires an explicit local build and session cleanup mode'}
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
+if(!$ReportFile){
+ $ReportFile=Join-Path $root $(if($Recovery){'docs/validation/recovery-ui.json'}elseif($DiagnosticsOnly){'docs/validation/diagnostic-ui.json'}else{'docs/validation/data-management-ui.json'})
+}
+$ReportFile=[IO.Path]::GetFullPath($ReportFile)
+New-Item -ItemType Directory -Force -Path (Split-Path $ReportFile -Parent)|Out-Null
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type ([regex]::Match((Get-Content (Join-Path $PSScriptRoot 'smoke-desktop.ps1') -Raw),"(?s)Add-Type @'\r?\n(.*?)\r?\n'@").Groups[1].Value)
@@ -42,14 +48,17 @@ $dotnet=Join-Path $root '.tools/dotnet/dotnet.exe'
 $app=Join-Path $root 'src/DlutTimetable.Desktop/bin/Release/net10.0-windows10.0.19041.0/DlutTimetable.Desktop.dll'
 if($AppPath){$app=(Resolve-Path -LiteralPath $AppPath).Path}
 $runKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$before=(Get-ItemProperty -LiteralPath $runKey -Name DlutDesktopTimetable -ErrorAction SilentlyContinue).DlutDesktopTimetable
-$profile=Join-Path $env:LOCALAPPDATA 'DLUTDesktopTimetable/auth-profile'
-$profileBefore=Test-Path -LiteralPath $profile
+if(!$DiagnosticsOnly -and !$OfflineFixture){
+ $before=(Get-ItemProperty -LiteralPath $runKey -Name DlutDesktopTimetable -ErrorAction SilentlyContinue).DlutDesktopTimetable
+ $profile=Join-Path $env:LOCALAPPDATA 'DLUTDesktopTimetable/auth-profile'
+ $profileBefore=Test-Path -LiteralPath $profile
+}
 $checks=[System.Collections.Generic.List[object]]::new()
 function Check([string]$name,[bool]$passed){$checks.Add(@{name=$name;passed=$passed});if(!$passed){throw "Failed: $name"}}
 function Named($element,[string]$name){$element.FindFirst([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$name))}
 function Id($element,[string]$id){$element.FindFirst([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$id))}
-$process=Start-Process -FilePath $dotnet -ArgumentList @(('"'+$app+'"'),'--data-directory',('"'+$data+'"')) -WindowStyle Hidden -PassThru
+$process=$null
+$proxy=$null
 function Wait-For([scriptblock]$condition){
  $until=[DateTime]::UtcNow.AddSeconds(12)
  while([DateTime]::UtcNow -lt $until){$result=&$condition;if($result){return $result};if($process.HasExited){throw 'Owned UI process exited unexpectedly'};Start-Sleep -Milliseconds 50}
@@ -64,13 +73,35 @@ function Select-DialogFile([string]$button,[string]$title,[string]$target,[bool]
  $script:stage=$title+' filename control'
  $null=Wait-For {[OwnedDialogCancel]::SetFileName([IntPtr]$window.Hwnd,$process.Id,$target)}
  if(![OwnedDialogCancel]::Save([IntPtr]$window.Hwnd,$process.Id)){throw 'Owned save button was not identified'}
- if($saving){$script:stage=$title+' saved file';$null=Wait-For {Test-Path -LiteralPath $target}}
+ if($saving){
+  $script:stage=$title+' saved file'
+  $null=Wait-For {try{([IO.FileInfo]::new($target)).Length -gt 0}catch [IO.IOException]{$false}}
+ }
 }
 $completed=$false
 try {
+ if(!$DiagnosticsOnly){
+  $scope=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($data).TrimEnd([IO.Path]::DirectorySeparatorChar).ToUpperInvariant())))
+  $profileRoot=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'DLUTDesktopTimetable'
+  $scopedProfile=Join-Path $profileRoot ('profiles/'+$scope+'/auth-profile')
+  if($scope.Length -ne 64 -or (Test-Path -LiteralPath (Split-Path $scopedProfile -Parent))){throw 'Expected a fresh, isolated profile scope'}
+  New-Item -ItemType Directory -Path $scopedProfile|Out-Null
+  $sentinel=Join-Path $scopedProfile 'fake-session-sentinel'
+  [IO.File]::WriteAllText($sentinel,'fictional')
+ }
+ $start=[Diagnostics.ProcessStartInfo]::new($dotnet)
+ $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+ foreach($arg in $app,'--data-directory',$data){$start.ArgumentList.Add($arg)}
+ if($OfflineFixture){
+  $proxy=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0);$proxy.Start()
+  $start.Environment['WEBVIEW2_USER_DATA_FOLDER']=$scopedProfile
+  $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']=('--proxy-server=http://127.0.0.1:{0} --disable-background-networking' -f $proxy.LocalEndpoint.Port)
+ }
+ $process=[Diagnostics.Process]::Start($start)
+ $null=$process.Handle
  $null=Wait-For {OwnWindow '大工课表 · 设置'}
- $settings=CurrentSettings
- (Named $settings '数据与账号').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+ $tab=Wait-For {Named (CurrentSettings) '数据与账号'}
+ $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
  $settings=CurrentSettings
  Check 'personal-and-diagnostic-exports-are-distinct' ([bool](Named $settings '导出当前 JSON') -and [bool](Named $settings '导出脱敏诊断'))
  Check 'session-delete-is-explicit' (Named $settings '删除学校登录会话').Current.IsEnabled
@@ -78,7 +109,8 @@ try {
  $confirmation=Wait-For {OwnWindow '删除学校登录会话'}
  if(![OwnedDialogCancel]::Cancel([IntPtr]$confirmation.Hwnd,$process.Id)){throw 'Owned Cancel button not found; never confirm real-profile deletion during UI validation'}
  $null=Wait-For {!(OwnWindow '删除学校登录会话')}
- Check 'cancelled-delete-preserves-real-profile-presence' ($profileBefore -eq (Test-Path -LiteralPath $profile))
+ if(!$DiagnosticsOnly){Check 'cancelled-delete-preserves-fixture' (Test-Path -LiteralPath $sentinel)}
+ if(!$DiagnosticsOnly -and !$OfflineFixture){Check 'cancelled-delete-preserves-real-profile-presence' ($profileBefore -eq (Test-Path -LiteralPath $profile))}
  Check 'cancelled-delete-starts-no-browser' (@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='DlutTimetable.AuthWorker.exe'").Count -eq 0)
  (Named (CurrentSettings) '预览虚构示例').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
  $script:stage='synthetic preview status'
@@ -99,11 +131,6 @@ try {
  $settingsPath=Join-Path $data 'settings.json'
  $settingsBefore=if(Test-Path -LiteralPath $settingsPath){(Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash}else{'missing'}
  if(!$DiagnosticsOnly){
- $scope=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($data).TrimEnd([IO.Path]::DirectorySeparatorChar).ToUpperInvariant())))
- $scopedProfile=Join-Path (Split-Path $profile -Parent) ('profiles/'+$scope+'/auth-profile')
- if($scope.Length -ne 64 -or $scopedProfile -eq $profile -or (Test-Path -LiteralPath $scopedProfile)){throw 'Expected a fresh isolated profile; no deletion will be confirmed'}
- New-Item -ItemType Directory -Path $scopedProfile|Out-Null
- [IO.File]::WriteAllText((Join-Path $scopedProfile 'fake-session-sentinel'),'fictional')
  (Named (CurrentSettings) '从学校刷新课表').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
  $script:stage='isolated auth worker'
  $worker=Wait-For {Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='DlutTimetable.AuthWorker.exe'"|Select-Object -First 1}
@@ -114,6 +141,8 @@ try {
  }
  $owned=@([int]$worker.ProcessId);$all=@(Get-CimInstance Win32_Process)
  do{$added=@($all|Where-Object{$_.ParentProcessId -in $owned -and $_.ProcessId -notin $owned}|ForEach-Object{[int]$_.ProcessId});$owned+=$added}while($added.Count)
+ Check 'browser-runtime-observed' ($owned.Count -gt 1)
+ if($OfflineFixture){Check 'isolated-profile-used' (@(Get-ChildItem -LiteralPath $scopedProfile -Force | Where-Object Name -ne 'fake-session-sentinel').Count -gt 0)}
  (Named (CurrentSettings) '删除学校登录会话').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
  $script:stage='isolated-profile confirmation'
  $confirmation=Wait-For {OwnWindow '删除学校登录会话'}
@@ -125,7 +154,7 @@ try {
  Check 'confirmed-delete-preserves-complete-database' ($databaseBefore -ceq (Get-FileHash -LiteralPath $database -Algorithm SHA256).Hash)
  $settingsAfter=if(Test-Path -LiteralPath $settingsPath){(Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash}else{'missing'}
  Check 'confirmed-delete-preserves-settings' ($settingsBefore -ceq $settingsAfter)
- Check 'confirmed-delete-keeps-default-personal-profile' ($profileBefore -eq (Test-Path -LiteralPath $profile))
+ if(!$OfflineFixture){Check 'confirmed-delete-keeps-default-personal-profile' ($profileBefore -eq (Test-Path -LiteralPath $profile))}
  Check 'confirmed-delete-reaps-owned-browser-group' (@($owned|Where-Object{Get-Process -Id $_ -ErrorAction SilentlyContinue}).Count -eq 0)
  Check 'login-available-after-clear' (Named (CurrentSettings) '从学校刷新课表').Current.IsEnabled
  }else{
@@ -165,8 +194,10 @@ try {
  (Named $settings '通用').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
  (Named (CurrentSettings) '退出程序').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
  Check 'unified-exit-remains-successful' ($process.WaitForExit(10000) -and $process.ExitCode -eq 0)
- $after=(Get-ItemProperty -LiteralPath $runKey -Name DlutDesktopTimetable -ErrorAction SilentlyContinue).DlutDesktopTimetable
- Check 'real-startup-registration-unchanged' ($before -ceq $after)
+ if(!$DiagnosticsOnly -and !$OfflineFixture){
+  $after=(Get-ItemProperty -LiteralPath $runKey -Name DlutDesktopTimetable -ErrorAction SilentlyContinue).DlutDesktopTimetable
+  Check 'real-startup-registration-unchanged' ($before -ceq $after)
+ }
  if($DiagnosticsOnly){
   $files=@(Get-ChildItem -LiteralPath (Join-Path $data 'logs') -Filter 'runtime-diagnostics.jsonl*')
   Check 'runtime-logs-stay-within-three-files-and-size-budget' ($files.Count -ge 1 -and $files.Count -le 3 -and @($files|Where-Object Length -gt (10*1024*1024)).Count -eq 0)
@@ -180,7 +211,8 @@ try {
 
  $completed=$true
 } finally {
- if(!$process.HasExited){$process.Kill($false);$process.WaitForExit()};$process.Dispose()
- @{capturedAtUtc=[DateTimeOffset]::UtcNow.ToString('O');passed=$completed;checks=$checks;diagnosticsOnly=[bool]$DiagnosticsOnly;scope=$(if($DiagnosticsOnly){'Isolated synthetic import/export and fault injection. No school browser or session deletion; no real credentials or course data.'}else{'Isolated ordinary UI with synthetic import/export. Confirms deletion only of its fresh hashed browser scope; default personal profile unchanged. Anonymous school entry only; no credentials or course data fetched.'})}|ConvertTo-Json -Depth 5|Set-Content (Join-Path $root $(if($Recovery){'docs/validation/recovery-ui.json'}elseif($DiagnosticsOnly){'docs/validation/diagnostic-ui.json'}else{'docs/validation/data-management-ui.json'})) -Encoding utf8
+ if($proxy){$proxy.Stop()}
+ if($process){if(!$process.HasExited){$process.Kill($false);$process.WaitForExit()};$process.Dispose()}
+ @{capturedAtUtc=[DateTimeOffset]::UtcNow.ToString('O');passed=$completed;stage=$script:stage;checks=$checks;diagnosticsOnly=[bool]$DiagnosticsOnly;offlineFixture=[bool]$OfflineFixture;scope=$(if($DiagnosticsOnly){'Isolated synthetic import/export and fault injection.'}elseif($OfflineFixture){'Synthetic import/export and cleanup of a fresh browser scope using a non-forwarding loopback proxy.'}else{'Isolated ordinary UI with synthetic import/export and anonymous school entry.'})}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $ReportFile -Encoding utf8
 }
-Write-Output "Data management UI: $($checks.Count) checks passed. DiagnosticsOnly skips school browser and session deletion."
+Write-Output "Data management UI: $($checks.Count) checks passed."

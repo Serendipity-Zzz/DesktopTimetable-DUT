@@ -18,7 +18,15 @@ public sealed class AuthWorkerTests
     }
     private static string Configuration=>typeof(AuthWorkerTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
     private static string NewScope()=>AuthProfileLocation.ScopeForDataDirectory(Path.Combine(Path.GetTempPath(),"DlutWorkerTests",Guid.NewGuid().ToString("N")))!;
-    private static string Worker()=>Path.Combine(Root(),$"src/DlutTimetable.AuthWorker/bin/{Configuration}/net10.0-windows/DlutTimetable.AuthWorker.exe");
+    private static string BuildOutput(string project,string framework)
+    {
+        var output=new DirectoryInfo(AppContext.BaseDirectory);
+        if(output.Parent?.Name=="Windows.IntegrationTests")
+            return Path.Combine(output.Parent.Parent!.FullName,project,output.Name);
+        return Path.Combine(Root(),"src",project,"bin",Configuration,framework);
+    }
+    private static string Worker()=>Path.Combine(BuildOutput("DlutTimetable.Desktop","net10.0-windows10.0.19041.0"),
+        "AuthWorker","DlutTimetable.AuthWorker.exe");
     [Fact]
     public async Task WorkerTraceUsesTypedStagesAndTheParentCorrelationWithoutLoggingTheNonce()
     {
@@ -118,7 +126,7 @@ public sealed class AuthWorkerTests
     [Fact]
     public void DesktopHasNoBrowserAssemblyReferenceAndWorkerIsDeployedSeparately()
     {
-        var directory=Path.Combine(Root(),$"src/DlutTimetable.Desktop/bin/{Configuration}/net10.0-windows10.0.19041.0");
+        var directory=BuildOutput("DlutTimetable.Desktop","net10.0-windows10.0.19041.0");
         Assert.True(File.Exists(Path.Combine(directory,"AuthWorker/DlutTimetable.AuthWorker.exe")));
         Assert.Empty(Directory.GetFiles(directory,"Microsoft.Web.WebView2*.dll",SearchOption.TopDirectoryOnly));
         using var deps=JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,"DlutTimetable.Desktop.deps.json")));
