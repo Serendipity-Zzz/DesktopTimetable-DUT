@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -13,13 +14,6 @@ public sealed class WindowFrameTests
     public void NativeWindowsShareIconWithinDispatcherAndOpenOnOtherDispatchers()
     {
         ImageSource? first=null;
-        void OnSta(Action action)
-        {
-            Exception? error=null;
-            var thread=new Thread(()=>{try{action();}catch(Exception ex){error=ex;}});
-            thread.SetApartmentState(ApartmentState.STA);thread.Start();thread.Join();
-            if(error is not null)ExceptionDispatchInfo.Capture(error).Throw();
-        }
         OnSta(()=>
         {
             var window=CreateWindow();
@@ -39,6 +33,47 @@ public sealed class WindowFrameTests
             Assert.Contains(pixels,value=>value!=0);
             window.Close();
         });
+    }
+    [Fact]
+    public void FixedWindowCaptionsHaveCenteredSymbolsWithMatchingRoundedStrokes()=>OnSta(()=>
+    {
+        var window=CreateWindow();
+        window.Width=400;window.Height=220;window.ResizeMode=ResizeMode.CanMinimize;
+        WindowFrame.Apply(window);
+        try
+        {
+            window.Show();window.UpdateLayout();
+            var buttons=VisualDescendants(window).OfType<Button>().ToArray();
+            Assert.Equal(["最小化","关闭"],buttons.Select(AutomationProperties.GetName));
+            foreach(var button in buttons)
+            {
+                var icon=Assert.IsType<System.Windows.Shapes.Path>(button.Content);
+                var center=icon.TranslatePoint(new Point(8,8),button);
+                Assert.Equal(button.ActualWidth/2,center.X,3);
+                Assert.Equal(button.ActualHeight/2,center.Y,3);
+                Assert.Equal(9,icon.RenderedGeometry.Bounds.Width,3);
+                Assert.Equal(1.4,icon.StrokeThickness,3);
+                Assert.Equal(PenLineCap.Round,icon.StrokeStartLineCap);
+                Assert.Equal(PenLineCap.Round,icon.StrokeEndLineCap);
+            }
+        }
+        finally {window.Close();}
+    });
+    private static IEnumerable<DependencyObject> VisualDescendants(DependencyObject visual)
+    {
+        for(var i=0;i<VisualTreeHelper.GetChildrenCount(visual);i++)
+        {
+            var child=VisualTreeHelper.GetChild(visual,i);
+            yield return child;
+            foreach(var descendant in VisualDescendants(child))yield return descendant;
+        }
+    }
+    private static void OnSta(Action action)
+    {
+        Exception? error=null;
+        var thread=new Thread(()=>{try{action();}catch(Exception ex){error=ex;}});
+        thread.SetApartmentState(ApartmentState.STA);thread.Start();thread.Join();
+        if(error is not null)ExceptionDispatchInfo.Capture(error).Throw();
     }
     private static Window CreateWindow()=>new()
     {

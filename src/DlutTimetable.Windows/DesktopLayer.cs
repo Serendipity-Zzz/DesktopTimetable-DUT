@@ -23,6 +23,7 @@ internal sealed class DesktopLayer : Window
         set { if(dragEnabled==value)return;dragEnabled = value; if (!value) CancelGesture(); }
     }
     public double ContentScale { get; set; } = 1;
+    public Func<Point,bool>? CanStartDrag { get; init; }
     public bool IsBall { get; init; }
     public event Action<bool>? CaptureChanged;
     public event Action<int, int, bool>? Dragged;
@@ -100,8 +101,7 @@ internal sealed class DesktopLayer : Window
             var localY = (short)(((long)lparam >> 16) & 0xFFFF);
             var dpi = NativeMethods.GetDpiForWindow(hwnd) / 96d;
             GestureTrace?.Invoke(FormattableString.Invariant($"PRESS local={localX},{localY} scale={ContentScale:F3} dpi={dpi:F3} enabled={DragEnabled}"));
-            // Header navigation, Today and all four command slots are excluded from the drag handle.
-            if (!IsBall && nativeCommand is null && (localY > 36 * dpi * ContentScale || localX <= TimetableView.TodayButtonBounds.Right * dpi * ContentScale || localX > 510 * dpi * ContentScale)) return 0;
+            if (CanStartDrag?.Invoke(new Point(localX/(dpi*ContentScale),localY/(dpi*ContentScale)))==false)return 0;
             NativeMethods.GetWindowRect(hwnd, out pressBounds);
             // Preserve the button-down message position. The live cursor may already have moved
             // while WPF was processing layout or a material update before dispatching this message.

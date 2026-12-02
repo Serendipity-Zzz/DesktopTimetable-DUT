@@ -1,5 +1,6 @@
 using System.IO;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
@@ -54,6 +55,42 @@ public sealed class MaterialTests
         dispatcher.InvokeShutdown();
     });
     private static DisplayLayout Display() => new("synthetic-monitor",new(0,0,1920,1080),1.5,0,0,2880,1620,true);
+    [Fact]
+    public void LiveBackdropHostNeverPaintsItsStaticCaptionDuringTheEdgeReveal()=>Sta(()=>
+    {
+        if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))return;
+        using var surface=new LiveBackdropSurface();
+        surface.Show(new(48,48,240,160),new(),1,0,false);
+        var screen=GetDC(0);var dc=CreateCompatibleDC(screen);var bitmap=CreateCompatibleBitmap(screen,240,160);
+        var previous=SelectObject(dc,bitmap);
+        try
+        {
+            const uint sentinel=0x00FF00FF;
+            for(var frame=0;frame<=8;frame++)
+            {
+                surface.Reveal(left:frame/8d);
+                Assert.Equal(sentinel,SetPixel(dc,110,80,sentinel));
+                SendMessageW(surface.Handle,0x14,dc,0);
+                SendMessageW(surface.Handle,0x318,dc,12);
+                Assert.Equal(sentinel,GetPixel(dc,110,80));
+            }
+        }
+        finally
+        {
+            SelectObject(dc,previous);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(0,screen);
+        }
+    });
+    [DllImport("user32.dll")]private static extern nint GetDC(nint window);
+    [DllImport("user32.dll")]private static extern int ReleaseDC(nint window,nint dc);
+    [DllImport("user32.dll")]private static extern nint SendMessageW(nint window,uint message,nint wParam,nint lParam);
+    [DllImport("gdi32.dll")]private static extern nint CreateCompatibleDC(nint dc);
+    [DllImport("gdi32.dll")]private static extern nint CreateCompatibleBitmap(nint dc,int width,int height);
+    [DllImport("gdi32.dll")]private static extern nint SelectObject(nint dc,nint value);
+    [DllImport("gdi32.dll")]private static extern bool DeleteObject(nint value);
+    [DllImport("gdi32.dll")]private static extern bool DeleteDC(nint dc);
+    [DllImport("gdi32.dll")]private static extern uint SetPixel(nint dc,int x,int y,uint color);
+    [DllImport("gdi32.dll")]private static extern uint GetPixel(nint dc,int x,int y);
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

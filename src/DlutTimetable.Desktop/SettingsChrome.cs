@@ -34,10 +34,12 @@ internal static class SettingsChrome
         var page=new FrameworkElementFactory(typeof(ContentPresenter));page.Name="PART_SelectedContentHost";page.SetBinding(ContentPresenter.ContentProperty,new Binding(nameof(TabControl.SelectedContent)){RelativeSource=new(RelativeSourceMode.TemplatedParent)});sheet.AppendChild(page);root.AppendChild(sheet);
         tabs.Setters.Add(new Setter(Control.TemplateProperty,new ControlTemplate(typeof(TabControl)){VisualTree=root}));resources.Add(typeof(TabControl),tabs);
 
-        var tab=new Style(typeof(TabItem));tab.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty,HorizontalAlignment.Left));
+        var tab=new Style(typeof(TabItem));tab.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty,HorizontalAlignment.Stretch));
         var row=new FrameworkElementFactory(typeof(Border));row.Name="Row";row.SetValue(Border.CornerRadiusProperty,new CornerRadius(7));
         row.SetValue(Border.PaddingProperty,new Thickness(12,10,8,10));row.SetValue(FrameworkElement.MarginProperty,new Thickness(0,2,0,2));row.SetValue(Border.BackgroundProperty,Brushes.Transparent);
-        var header=new FrameworkElementFactory(typeof(ContentPresenter));header.Name="Caption";header.SetBinding(ContentPresenter.ContentProperty,new Binding(nameof(HeaderedContentControl.Header)){RelativeSource=new(RelativeSourceMode.TemplatedParent)});row.AppendChild(header);
+        var header=new FrameworkElementFactory(typeof(ContentPresenter));header.Name="Caption";
+        header.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Left);
+        header.SetBinding(ContentPresenter.ContentProperty,new Binding(nameof(HeaderedContentControl.Header)){RelativeSource=new(RelativeSourceMode.TemplatedParent)});row.AppendChild(header);
         var rowTemplate=new ControlTemplate(typeof(TabItem)){VisualTree=row};
         var selected=new Trigger{Property=TabItem.IsSelectedProperty,Value=true};selected.Setters.Add(new Setter(Border.BackgroundProperty,Ink("#E0EAFB"),"Row"));
         selected.Setters.Add(new Setter(System.Windows.Documents.TextElement.ForegroundProperty,Ink("#245CA6"),"Caption"));rowTemplate.Triggers.Add(selected);

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using DlutTimetable.Infrastructure;
+using DlutTimetable.Windows;
 
 namespace DlutTimetable.Desktop;
 
@@ -94,7 +95,10 @@ public partial class App : System.Windows.Application
             var background=e.Args.Contains("--background");
             if (!instance.IsOwner) { if(!background)await instance.RestoreExistingAsync(); await instance.DisposeAsync(); Shutdown(); return; }
             var demo=e.Args.Contains("--desktop-demo");
-            session = await DesktopSession.CreateAsync(store, root, instance, demo, startupAllowed:!demo && dataIndex<0,background:background);
+            var portableStartup=!demo && dataIndex>=0 && StartupRegistration.IsPortableDataDirectory(
+                Path.Combine(AppContext.BaseDirectory,"DlutTimetable.Desktop.exe"),root);
+            session = await DesktopSession.CreateAsync(store, root, instance, demo, startupAllowed:!demo && dataIndex<0,
+                background:background,portableStartup:portableStartup);
         }
         catch (Exception ex)
         {

@@ -89,7 +89,7 @@ public sealed class NativeHostGroup : IDisposable
     }
     private void CreateLayers()
     {
-        panel = new("周课表", new Viewbox { Stretch = Stretch.Fill, Child = view });
+        panel = new("周课表", new Viewbox { Stretch = Stretch.Fill, Child = view }) { CanStartDrag=view.CanDragHeader };
         var labels = new[] { "设置", "侧边隐藏", "收成悬浮球", "固定课表 / 允许拖动" };
         var actions = new[] { AppCommandKind.OpenSettings, AppCommandKind.DockToEdge, AppCommandKind.CollapseToBall, AppCommandKind.TogglePin };
         buttons = Enumerable.Range(0, 4).Select(i =>
@@ -219,7 +219,7 @@ public sealed class NativeHostGroup : IDisposable
             var widths=new[]{24d,24,24,36};var offset=0d;
             for(var i=0;i<buttons.Length;i++)
             {
-                if(buttons[i].IsVisible)dc.DrawRectangle(new VisualBrush((Visual)buttons[i].Content){Stretch=Stretch.Fill},null,new(650+offset,10,widths[i],24));
+                if(buttons[i].IsVisible)dc.DrawRectangle(new VisualBrush((Visual)buttons[i].Content){Stretch=Stretch.Fill},null,new(TimetableView.FirstCommandLeft+offset,10,widths[i],24));
                 offset+=widths[i]+4;
             }
         }
@@ -408,8 +408,7 @@ public sealed class NativeHostGroup : IDisposable
             }
             else
             {
-                panel.Hide();CancelMotion();view.Interactive=false;
-                Material.Release();
+                panel.Hide();Material.Release();CancelMotion();view.Interactive=false;
             }
             if (state.CommandsVisible)
             {
@@ -417,7 +416,7 @@ public sealed class NativeHostGroup : IDisposable
                 var offset = 0d; var widths = new[] { 24d, 24, 24, 36 };
                 for (var i = 0; i < 4; i++)
                 {
-                    Position(buttons[i], new(rect.X + (650 + offset) * factor, rect.Y + 10 * factor,
+                    Position(buttons[i], new(rect.X + (TimetableView.FirstCommandLeft + offset) * factor, rect.Y + 10 * factor,
                         widths[i] * factor, 24 * factor), display, owner);
                     ((ButtonBase)buttons[i].Content).FontSize = (i == 3 ? 11 : 14) * factor;
                     if (i == 3)
@@ -496,7 +495,7 @@ public sealed class NativeHostGroup : IDisposable
             lastLevel = level;
             if (state.State == TimetableState.EdgeDocked && state.EdgePhase is EdgePhase.Opening or EdgePhase.Closing)
                 AnimateEdge(state, rect);
-            else if (state.EdgePhase is EdgePhase.Expanded or EdgePhase.WaitingClose) { CancelMotion(); panel.Clip = null; }
+            else if (state.EdgePhase is EdgePhase.Expanded or EdgePhase.WaitingClose) CancelMotion();
         }
         finally
         {
@@ -519,15 +518,11 @@ public sealed class NativeHostGroup : IDisposable
         if(clip is null)
         {
             clip=new RectangleGeometry(current);
-            clip.Changed+=(_,_)=>
-            {
-                if(clip is null || !liveBackdrop.Visible)return;
-                var value=clip.Rect;
-                liveBackdrop.Reveal(value.Left/panel.Width,value.Top/panel.Height,value.Right/panel.Width,value.Bottom/panel.Height);
-            };
+            clip.Changed+=(_,_)=>RevealEdge();
         }
         clip.BeginAnimation(RectangleGeometry.RectProperty, null); clip.Rect = current;
         panel.Clip = clip; motionGeneration = state.Generation;
+        RevealEdge();
         var animation = new RectAnimation(current, state.EdgePhase == EdgePhase.Opening ? full : empty,
             TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation && !ReduceMotion ? 210 : 100))
             { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
@@ -535,8 +530,18 @@ public sealed class NativeHostGroup : IDisposable
         animation.Completed += (_, _) => { if (!disposed) scene.CompleteMotion(generation); };
         clip.BeginAnimation(RectangleGeometry.RectProperty, animation);
     }
+    private void RevealEdge()
+    {
+        if(clip is null || !liveBackdrop.Visible)return;
+        var value=clip.Rect;
+        liveBackdrop.Reveal(value.Left/panel.Width,value.Top/panel.Height,value.Right/panel.Width,value.Bottom/panel.Height);
+    }
     private void CancelMotion()
-    { clip?.BeginAnimation(RectangleGeometry.RectProperty, null); clip = null; motionGeneration = -1;liveBackdrop.Reveal(); }
+    {
+        var current=clip;clip=null;
+        current?.BeginAnimation(RectangleGeometry.RectProperty,null);
+        panel.Clip=null;motionGeneration=-1;liveBackdrop.Reveal();
+    }
     public void Dispose()
     {
         if (disposed) return; disposed = true;

@@ -1,4 +1,4 @@
-param([string]$Version='0.26.1-dev',[string]$RuntimeVersion='10.0.13',
+param([string]$Version='0.26.2-dev',[string]$RuntimeVersion='10.0.13',
  [string]$SigningCertificateThumbprint,[string]$TimestampServer)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
@@ -19,7 +19,9 @@ if($TimestampServer){
 $dotnet=Join-Path $root '.tools/dotnet/dotnet.exe'
 if(!(Test-Path -LiteralPath $dotnet)){$dotnet=(Get-Command dotnet -ErrorAction Stop).Source}
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[Guid]::NewGuid().ToString('N').Substring(0,8)
-$release=Join-Path $root ('artifacts/releases/DlutTimetable-'+$Version+'-win-x64-'+$stamp)
+$output=Join-Path $root ('artifacts/releases/DlutTimetable-'+$Version+'-win-x64-'+$stamp)
+$bundle=Join-Path $output 'DlutTimetable'
+$release=Join-Path $bundle 'app'
 $worker=Join-Path $root ('artifacts/release-staging/worker-'+$stamp)
 $build=Join-Path $root ('artifacts/release-staging/build-'+$stamp)
 New-Item -ItemType Directory -Path $release,$worker -Force|Out-Null
@@ -73,13 +75,15 @@ foreach($package in @('microsoft.netcore.app.runtime.win-x64','microsoft.windows
  if(!$texts){throw ('Runtime license missing: '+$package)}
  foreach($text in $texts){Copy-Item -LiteralPath $text.FullName -Destination $target}
 }
-Copy-Item -LiteralPath (Join-Path $root 'docs/PORTABLE.md') -Destination (Join-Path $release '使用说明.md')
+Copy-Item -LiteralPath (Join-Path $root 'docs/PORTABLE.md') -Destination (Join-Path $bundle '使用说明.md')
 $notes=Join-Path $root ('docs/release-notes/'+$Version+'.md')
-if(Test-Path -LiteralPath $notes -PathType Leaf){Copy-Item -LiteralPath $notes -Destination (Join-Path $release '更新说明.md')}
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install.cmd') -Destination $release
+if(Test-Path -LiteralPath $notes -PathType Leaf){Copy-Item -LiteralPath $notes -Destination (Join-Path $bundle '更新说明.md')}
+& (Join-Path $PSScriptRoot 'build-windows-launcher.ps1') -OutputDirectory $bundle -BuildDirectory (Join-Path $build 'launcher') -Configuration Release
 if($signingCertificate){
- foreach($name in @('DlutTimetable.Desktop.exe','DlutTimetable.AuthWorker.exe')){
-  $options=@{FilePath=(Join-Path $release $name);Certificate=$signingCertificate;HashAlgorithm='SHA256'}
+ $executables=@((Join-Path $release 'DlutTimetable.Desktop.exe'),(Join-Path $release 'DlutTimetable.AuthWorker.exe'),
+                (Join-Path $bundle 'Timetable.exe'))
+ foreach($executable in $executables){
+  $options=@{FilePath=$executable;Certificate=$signingCertificate;HashAlgorithm='SHA256'}
   if($TimestampServer){$options.TimestampServer=$TimestampServer}
   $signature=Set-AuthenticodeSignature @options
   if($signature.Status -ne 'Valid'){throw 'Executable signing did not produce a trusted signature'}
@@ -102,10 +106,12 @@ if($signingCertificate){
  [IO.File]::WriteAllBytes((Join-Path $release 'release-manifest.p7s'),$encoded)
 }
 & (Join-Path $PSScriptRoot 'verify-release.ps1') -Directory $release|Out-Null
-$zip=$release+'.zip';Compress-Archive -LiteralPath $release -DestinationPath $zip -CompressionLevel Optimal
+$zip=Join-Path $output 'DlutTimetable.zip'
+# Windows "Extract All" takes its directory name from the ZIP filename.
+Compress-Archive -LiteralPath @(Get-ChildItem -LiteralPath $bundle | Select-Object -ExpandProperty FullName) -DestinationPath $zip -CompressionLevel Optimal
 $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 ($hash+'  '+[IO.Path]::GetFileName($zip))|Set-Content ($zip+'.sha256') -Encoding ascii
 $totalBytes=0L;foreach($item in $files){$totalBytes+=[long]$item['bytes']}
 $validationPath=Join-Path $root 'docs/validation';New-Item -ItemType Directory -Path $validationPath -Force|Out-Null
-[ordered]@{directory=$release;archive=$zip;sha256=$hash;version=$Version;runtimeVersion=$RuntimeVersion;fileCount=$files.Count;unpackedBytes=$totalBytes}|ConvertTo-Json|Set-Content (Join-Path $validationPath 'current-release.json') -Encoding utf8NoBOM
+[ordered]@{directory=$release;bundleDirectory=$bundle;archive=$zip;sha256=$hash;version=$Version;runtimeVersion=$RuntimeVersion;fileCount=$files.Count;unpackedBytes=$totalBytes}|ConvertTo-Json|Set-Content (Join-Path $validationPath 'current-release.json') -Encoding utf8NoBOM
 Get-Content (Join-Path $root 'docs/validation/current-release.json')

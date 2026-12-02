@@ -299,7 +299,7 @@ internal sealed class DesktopSession
         {ReportFailure(DiagnosticCode.RecoveryFailed,"材质暂不可用，可切换轻透磨砂或实色后重试。",id);}
     }
 
-    private DesktopSession(SqliteStore store, SettingsStore settingsStore, SingleInstance instance, SettingsLoad load, string? validationLog,bool startupAllowed,string root)
+    private DesktopSession(SqliteStore store, SettingsStore settingsStore, SingleInstance instance, SettingsLoad load, string? validationLog,bool startupAllowed,string root,bool portableStartup)
     {
         this.store = store; this.settingsStore = settingsStore; this.instance = instance;
         this.validationLog = validationLog;
@@ -353,12 +353,14 @@ internal sealed class DesktopSession
         };
         host.View.WeekChanged += week => { settings = settings with { LastSelectedWeek = week }; pendingSave = SaveSettingsAsync(); };
         tray = new(kind => Route(kind, CommandOrigin.Tray));
-        if(startupAllowed && canSave)
+        if((startupAllowed || portableStartup) && canSave)
         {
             try
             {
-                var command=StartupRegistration.CommandFor(Path.Combine(AppContext.BaseDirectory,"DlutTimetable.Desktop.exe"));
-                startup=new(new StartupRegistration(),command,settings.StartupInitialized,settings.StartupDesired,PersistStartupAsync);
+                var command=StartupRegistration.CommandFor(Path.Combine(AppContext.BaseDirectory,"DlutTimetable.Desktop.exe"),portableStartup?root:null);
+                var registration=portableStartup?StartupRegistration.ForPortable(root):new StartupRegistration();
+                var desired=(!portableStartup || settings.StartupInitialized) && settings.StartupDesired;
+                startup=new(registration,command,settings.StartupInitialized,desired,PersistStartupAsync);
                 startup.Changed+=UpdateStartup;
             }
             catch(Exception ex) when(ex is ArgumentException or IOException or UnauthorizedAccessException)
@@ -373,12 +375,12 @@ internal sealed class DesktopSession
         instance.Listen(() => Route(AppCommandKind.RestoreTimetable, CommandOrigin.System),
             () => dispatcher.BeginInvoke(() => _ = ExitAsync()));
     }
-    public static async Task<DesktopSession> CreateAsync(SqliteStore store, string root, SingleInstance instance, bool demo,bool startupAllowed=false,bool background=false)
+    public static async Task<DesktopSession> CreateAsync(SqliteStore store, string root, SingleInstance instance, bool demo,bool startupAllowed=false,bool background=false,bool portableStartup=false)
     {
         var settingsStore = new SettingsStore(Path.Combine(root, "settings.json"));
         var load = await settingsStore.LoadAsync();
-        var session = new DesktopSession(store, settingsStore, instance, load, demo ? Path.Combine(root, "desktop-validation.log") : null,startupAllowed,root);
-        if(session.startup is not null)await session.startup.InitializeAsync(!background);
+        var session = new DesktopSession(store, settingsStore, instance, load, demo ? Path.Combine(root, "desktop-validation.log") : null,startupAllowed,root,portableStartup);
+        if(session.startup is not null)await session.startup.InitializeAsync(!background && !portableStartup);
         try { session.dataset = await store.ReadAsync(); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException or JsonException or DatasetValidationException)
         { session.cacheReadable=false;session.ReportFailure(DiagnosticCode.DatabaseReadFailed,"缓存无法读取，已进入只读恢复；原数据库保留，可导出诊断或修复文件后重新读取。"); }

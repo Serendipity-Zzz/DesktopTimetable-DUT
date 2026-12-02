@@ -17,7 +17,6 @@ internal sealed class LoginWindow : Window
     private readonly SchoolAccessPolicy access;
     private bool viaWebVpn;
     private readonly WebView2 browser=new();
-    private readonly StackPanel sources=new(){Orientation=Orientation.Horizontal,Margin=new(12,8,12,0)};
     private readonly TextBlock status=new(){Text="正在启动学校登录页面…",TextWrapping=TextWrapping.Wrap,Margin=new(12)};
     private readonly TaskCompletionSource<WorkerStatus> finished=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool browserExitEventObserved;
@@ -26,6 +25,10 @@ internal sealed class LoginWindow : Window
     private Mutex? profileLock;
     private bool ownsProfile,closing;
     private bool academicSignInAttempted;
+    private bool authenticationInProgress,courseResumed,restartOnRetry;
+    private ulong navigationId;
+    private Uri? navigationTarget;
+    private string? autoFilledStudentNumber;
     private readonly Action<CoreWebView2>? configureForFixture;
     private readonly TimeSpan sourceReadTimeout;
     private readonly DispatcherTimer feedbackTimer=new(){Interval=TimeSpan.FromSeconds(1)};
@@ -38,7 +41,7 @@ internal sealed class LoginWindow : Window
     private readonly TextBox studentNumber=new(){Width=150,Margin=new(6,0,12,0),VerticalContentAlignment=VerticalAlignment.Center};
     public string? DatasetJson {get;private set;}
     private readonly Button observe=new(){Content="重新读取",Padding=new(12,7,12,7),Margin=new(0,0,10,0),IsEnabled=false};
-    private readonly TextBlock observationStatus=new(){Text="请登录并进入本人课表。",TextWrapping=TextWrapping.Wrap,Margin=new(12,8,12,0)};
+    private readonly TextBlock observationStatus=new(){Text="登录后将自动读取本人课表。",TextWrapping=TextWrapping.Wrap,Margin=new(12,8,12,0)};
     private readonly Button done=new(){Content="导入课表并关闭",Padding=new(12,7,12,7),IsEnabled=false};
     public LoginWindow(WorkerRequest request,Action<CoreWebView2>? configureForFixture=null,TimeSpan? sourceReadTimeout=null)
     {
@@ -48,22 +51,6 @@ internal sealed class LoginWindow : Window
         feedbackTimer.Tick+=(_,_)=>UpdateImportUi();
         System.Windows.Automation.AutomationProperties.SetAutomationId(status,"AuthBrowserState");
         var root=new DockPanel();Content=root;
-        DockPanel.SetDock(sources,Dock.Top);root.Children.Add(sources);
-        foreach(var source in new[]{("本科教务课表",false),("校外 WebVPN 课表",true)})
-        {
-            var button=new Button{Content=source.Item1,Tag=source.Item2,Padding=new(12,7,12,7),Margin=new(0,0,10,0),IsEnabled=false};
-            System.Windows.Automation.AutomationProperties.SetAutomationId(button,source.Item2?"SchoolWebVpnSource":"SchoolCampusSource");
-            button.Click+=(_,_)=>
-            {
-                if(retryAfterUtc>DateTimeOffset.UtcNow)return;
-                if(source.Item2 && !access.WebVpnGranted)return;
-                if(responseObserver?.PendingCount>0){status.Text="当前读取尚未结束，请稍后切换。";return;}
-                viaWebVpn=source.Item2;responseObserver?.Reset();responseObserver?.Arm();
-                academicSignInAttempted=false;studentNumber.Clear();schoolImport.Reset();importFailure=null;readingDeadline=null;automaticImportAttempted=false;
-                browser.CoreWebView2.Navigate(access.TransportFor(new(SchoolNavigation.AcademicCourseTable),viaWebVpn));UpdateImportUi();
-            };
-            sources.Children.Add(button);
-        }
         var actions=new WrapPanel{Orientation=Orientation.Horizontal,Margin=new(12)};DockPanel.SetDock(actions,Dock.Bottom);root.Children.Add(actions);
         actions.Children.Add(new TextBlock{Text="学号",VerticalAlignment=VerticalAlignment.Center});
         System.Windows.Automation.AutomationProperties.SetAutomationId(studentNumber,"SchoolStudentNumber");
@@ -81,6 +68,7 @@ internal sealed class LoginWindow : Window
         observe.Click+=(_,_)=>
         {
             if(responseObserver is null || responseObserver.PendingCount!=0 || retryAfterUtc>DateTimeOffset.UtcNow || closing || finished.Task.IsCompleted)return;
+            if(restartOnRetry){SetStudentNumberHint(null);StartCourse(false);return;}
             responseObserver.Reset();schoolImport.Reset();importFailure=null;automaticImportAttempted=false;
             readingDeadline=DateTimeOffset.UtcNow.Add(this.sourceReadTimeout);
             responseObserver.Arm();UpdateImportUi();browser.CoreWebView2.Reload();
@@ -96,20 +84,22 @@ internal sealed class LoginWindow : Window
         {readingDeadline=null;importFailure="读取课表超时。请检查校园网并重新读取，已有课表保留。";}
         if(schoolImport.HasResponses)readingDeadline=null;
         var pending=responseObserver?.PendingCount??0;
-        observe.IsEnabled=responseObserver is not null && !limited && pending==0;
-        done.IsEnabled=schoolImport.HasResponses && !limited && pending==0 && importFailure is null;
-        foreach(var button in sources.Children.OfType<Button>())button.IsEnabled=responseObserver is not null && !limited && pending==0 && (button.Tag is not true || access.WebVpnGranted);
+        observe.IsEnabled=responseObserver is not null && !limited && pending==0
+            && (restartOnRetry || importFailure is not null || schoolImport.HasResponses);
+        done.IsEnabled=schoolImport.HasResponses && !limited && pending==0 && importFailure is null
+            && !string.IsNullOrWhiteSpace(studentNumber.Text);
         observationStatus.Text=limited?$"学校暂时限制访问，请在 {retryAfterUtc!.Value.ToLocalTime():MM-dd HH:mm:ss} 后重试。已有课表保留。":
-            importFailure??(schoolImport.HasResponses?"课表已读取。确认学号后点击“导入课表并关闭”。":readingDeadline.HasValue?"正在读取课程与节次时间表…":"请登录并进入本人课表；已有课表会保留到导入成功。");
+            importFailure??(schoolImport.HasResponses?"课表已读取。如未识别学号，可手动补填后导入。":readingDeadline.HasValue?"正在读取课程与节次时间表…":"登录后将自动读取本人课表，已有课表会保留到导入成功。");
         if(limited || readingDeadline.HasValue)feedbackTimer.Start();else feedbackTimer.Stop();
     }
-    private void ReportProblem(SchoolResponseProblem problem)
+    private void ReportProblem(SchoolResponseProblem problem,bool restart=false)
     {
         if(problem.RetryAfterUtc is {} until && (retryAfterUtc is null || until>retryAfterUtc))retryAfterUtc=until;
         schoolImport.Reset();readingDeadline=null;
+        restartOnRetry=restart || problem.Failure==SchoolResponseFailure.NeedsLogin;
         importFailure=problem.Failure switch
         {
-            SchoolResponseFailure.NeedsLogin=>"学校登录已失效，请重新登录并进入本人课表，再点击“重新读取”。已有课表保留。",
+            SchoolResponseFailure.NeedsLogin=>"学校登录已失效。请点击“重新读取”后登录，已有课表保留。",
             SchoolResponseFailure.RateLimited=>"学校暂时限制访问，请稍后重新读取。已有课表保留。",
             SchoolResponseFailure.TooLarge=>"学校响应超过大小限制，未导入。已有课表保留。",
             SchoolResponseFailure.Timeout=>"读取学校响应超时，请检查校园网后重试。已有课表保留。",
@@ -118,6 +108,29 @@ internal sealed class LoginWindow : Window
         };
         UpdateImportUi();
     }
+    private void SetStudentNumberHint(string? value)
+    {
+        if(studentNumber.Text.Length!=0 && studentNumber.Text!=autoFilledStudentNumber)return;
+        autoFilledStudentNumber=value;
+        studentNumber.Text=value??"";
+    }
+    private void StartCourse(bool vpn)
+    {
+        viaWebVpn=vpn;restartOnRetry=false;academicSignInAttempted=false;
+        authenticationInProgress=false;courseResumed=false;
+        if(responseObserver!.PendingCount==0)responseObserver.Reset();
+        responseObserver.Arm();schoolImport.Reset();
+        importFailure=null;readingDeadline=null;automaticImportAttempted=false;
+        status.Text=vpn?"校园直连不可用，正在切换校外 WebVPN…":"正在尝试直连本科教务课表…";
+        NavigateCourse();UpdateImportUi();
+    }
+    private void NavigateCourse()=>browser.CoreWebView2.Navigate(access.TransportFor(new(SchoolNavigation.AcademicCourseTable),viaWebVpn));
+    private static bool IsCoursePage(Uri? page)=>page is not null && page.IdnHost=="jxgl.dlut.edu.cn"
+        && page.AbsolutePath.TrimEnd('/')=="/student/for-std/course-table";
+    private static bool IsLinkFailure(CoreWebView2WebErrorStatus error)=>error is CoreWebView2WebErrorStatus.ServerUnreachable
+        or CoreWebView2WebErrorStatus.Timeout or CoreWebView2WebErrorStatus.CannotConnect or CoreWebView2WebErrorStatus.HostNameNotResolved
+        or CoreWebView2WebErrorStatus.Disconnected or CoreWebView2WebErrorStatus.ConnectionReset
+        or CoreWebView2WebErrorStatus.ConnectionAborted or CoreWebView2WebErrorStatus.ErrorHttpInvalidServerResponse;
     private void TryImport()
     {
         if(retryAfterUtc>DateTimeOffset.UtcNow || !schoolImport.HasResponses)return;
@@ -187,6 +200,8 @@ internal sealed class LoginWindow : Window
             processTracker.Observe(browserPid,BrowserProcessRole.Browser);RememberProcesses();
             core.Settings.AreDevToolsEnabled=false;core.Settings.AreHostObjectsAllowed=false;core.Settings.IsWebMessageEnabled=false;
             core.Settings.IsPasswordAutosaveEnabled=false;core.Settings.IsGeneralAutofillEnabled=false;
+            await LoginStudentNumber.AttachAsync(core,access,value=>SetStudentNumberHint(schoolImport.StudentIdentifier??value));
+            if(finished.Task.IsCompleted)return;
             SsoHttpsUpgrade.Attach(core,request.AllowedHosts,access);
             core.AddWebResourceRequestedFilter("http://jxgl.dlut.edu.cn/student/*",CoreWebView2WebResourceContext.All);
             core.AddWebResourceRequestedFilter("https://jxgl.dlut.edu.cn/student/*",CoreWebView2WebResourceContext.All);
@@ -202,7 +217,7 @@ internal sealed class LoginWindow : Window
                     "Content-Type: application/json\r\nRetry-After: "+Math.Max(0,seconds).ToString(System.Globalization.CultureInfo.InvariantCulture));
             };
             responseObserver=new(core,CanonicalResponse);
-            responseObserver.SchoolProblem+=ReportProblem;
+            responseObserver.SchoolProblem+=problem=>ReportProblem(problem);
             responseObserver.SchoolResponse+=(uri,bytes)=>
             {
                 try
@@ -212,7 +227,7 @@ internal sealed class LoginWindow : Window
                     if(AcademicEndpoints.IsData(uri) && System.Text.Encoding.UTF8.GetString(bytes.AsSpan(0,Math.Min(bytes.Length,64))).TrimStart().StartsWith('<'))
                     {ReportProblem(new(SchoolResponseFailure.NeedsLogin));return;}
                     schoolImport.Accept(uri,bytes);
-                    if(string.IsNullOrWhiteSpace(studentNumber.Text) && schoolImport.StudentIdentifier is {} identity)studentNumber.Text=identity;
+                    if(schoolImport.StudentIdentifier is {} identity)SetStudentNumberHint(identity);
                 }
                 catch(Exception ex) when(ex is System.Text.Json.JsonException or InvalidDataException or AcademicReadException or System.Text.RegularExpressions.RegexMatchTimeoutException)
                 {
@@ -226,25 +241,40 @@ internal sealed class LoginWindow : Window
                 UpdateImportUi();
                 if(done.IsEnabled && !automaticImportAttempted && !string.IsNullOrWhiteSpace(studentNumber.Text))TryImport();
             };
-            responseObserver.Arm();
             core.NavigationStarting+=(_,e)=>
             {
                 if(access.SecureSsoTarget(e.Uri) is not null)
                 {
+                    authenticationInProgress=true;
                     status.Text="正在将学校身份认证跳转升级为 HTTPS…";
                     return; // The local resource interceptor returns 307 before any HTTP transmission.
                 }
                 if(access.AllowedNavigation(e.Uri))
                 {
-                    var raw=new Uri(e.Uri);if(raw.IdnHost==SchoolNavigation.WebVpnHost)viaWebVpn=true;
+                    var raw=new Uri(e.Uri);
                     var canonical=access.CanonicalForRead(raw);
+                    navigationId=e.NavigationId;navigationTarget=raw;
+                    if(canonical?.IdnHost=="sso.dlut.edu.cn" || raw.IdnHost==SchoolNavigation.WebVpnHost && raw.AbsolutePath=="/login")
+                    {
+                        authenticationInProgress=true;
+                        status.Text=viaWebVpn?"请完成校外 WebVPN 登录，随后自动读取课表。":"请完成学校身份验证，随后自动读取课表。";
+                    }
                     // The academic server serves HTTP. Redirect its local login form to the
                     // verified CAS entry before rendering credential inputs on that page.
                     if(canonical is not null && SchoolNavigation.IsAcademicLogin(canonical.AbsoluteUri))
                     {
                         e.Cancel=true;
-                        if(academicSignInAttempted){status.Text="教务系统尚未接受登录会话。可点击本科教务课表重试。";return;}
-                        academicSignInAttempted=true;
+                        if(academicSignInAttempted)
+                        {
+                            if(authenticationInProgress && !courseResumed)
+                            {
+                                courseResumed=true;
+                                Dispatcher.BeginInvoke(new Action(()=>{if(!closing && !finished.Task.IsCompleted)NavigateCourse();}));
+                            }
+                            else ReportProblem(new(SchoolResponseFailure.NeedsLogin));
+                            return;
+                        }
+                        academicSignInAttempted=true;authenticationInProgress=true;
                         WorkerTrace.Stage(WorkerTraceStage.AcademicCasRedirect);
                         Dispatcher.BeginInvoke(new Action(()=>{if(!closing && !finished.Task.IsCompleted)core.Navigate(access.TransportFor(new(SchoolNavigation.AcademicSignIn),viaWebVpn));}));
                     }
@@ -266,22 +296,41 @@ internal sealed class LoginWindow : Window
             core.ProcessFailed+=(_,_)=>finished.TrySetResult(WorkerStatus.NetworkFailure);
             core.NavigationCompleted+=(_,e)=>
             {
-                if(closing || finished.Task.IsCompleted || !Uri.TryCreate(core.Source,UriKind.Absolute,out var raw) || CanonicalResponse(raw) is not {} page || page.IdnHost!="jxgl.dlut.edu.cn")return;
-                if(!e.IsSuccess && e.WebErrorStatus!=CoreWebView2WebErrorStatus.OperationCanceled)
-                    ReportProblem(new(SchoolResponseFailure.Unavailable));
-                else if(e.IsSuccess && page.AbsolutePath.TrimEnd('/')=="/student/for-std/course-table"
-                    && !schoolImport.HasResponses && importFailure is null)
+                if(closing || finished.Task.IsCompleted || e.NavigationId!=navigationId || navigationTarget is not {} raw)return;
+                var page=CanonicalResponse(raw);
+                if(!e.IsSuccess || e.HttpStatusCode>=400)
                 {
-                    // Bound an authenticated page whose scripts never return any data too;
-                    // waiting for CAS/user interaction itself does not start this deadline.
-                    readingDeadline??=DateTimeOffset.UtcNow.Add(sourceReadTimeout);UpdateImportUi();
+                    if(e.WebErrorStatus==CoreWebView2WebErrorStatus.OperationCanceled && e.HttpStatusCode<400)return;
+                    if(!viaWebVpn && access.WebVpnGranted && page?.IdnHost=="jxgl.dlut.edu.cn"
+                        && (e.HttpStatusCode==0 && IsLinkFailure(e.WebErrorStatus) || e.HttpStatusCode is 502 or 504))
+                    {
+                        StartCourse(true);return;
+                    }
+                    if(e.HttpStatusCode==429)
+                        ReportProblem(new(SchoolResponseFailure.RateLimited,SchoolRetryAfter.Parse(null,DateTimeOffset.UtcNow)));
+                    else ReportProblem(new(SchoolResponseFailure.Unavailable),restart:true);
+                    return;
+                }
+                if(IsCoursePage(page))
+                {
+                    authenticationInProgress=false;
+                    status.Text=viaWebVpn?"已通过校外 WebVPN 打开本科教务课表。":"已直连本科教务课表。";
+                    if(!schoolImport.HasResponses && importFailure is null)
+                    {readingDeadline??=DateTimeOffset.UtcNow.Add(sourceReadTimeout);UpdateImportUi();}
+                }
+                else if(authenticationInProgress && !courseResumed &&
+                    (page?.IdnHost is "jxgl.dlut.edu.cn" or "portal.dlut.edu.cn"
+                        || viaWebVpn && raw.IdnHost==SchoolNavigation.WebVpnHost && raw.AbsolutePath=="/"))
+                {
+                    // Some successful CAS callbacks land on a school home page instead
+                    // of the original timetable. Retry the target once on this session.
+                    courseResumed=true;
+                    NavigateCourse();
                 }
             };
-            status.Text="请登录并进入本人课表。课表读取后会导入桌面；如未自动识别账号，请在底部填写学号。密码与验证码仅在学校页面输入。";
-            foreach(var button in sources.Children.OfType<Button>())button.IsEnabled=button.Tag is not true || access.WebVpnGranted;
             System.Windows.Automation.AutomationProperties.SetHelpText(status,"browser-ready");
             configureForFixture?.Invoke(core);
-            core.Navigate(SchoolNavigation.AcademicCourseTable);
+            StartCourse(false);
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException
             or System.Runtime.InteropServices.COMException or WebView2RuntimeNotFoundException)

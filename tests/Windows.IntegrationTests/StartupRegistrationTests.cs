@@ -66,6 +66,38 @@ public sealed class StartupRegistrationTests
         finally {Registry.CurrentUser.DeleteSubKeyTree(path,throwOnMissingSubKey:false);}
     }
     [Fact]
+    public async Task PortableStartupIsOptInAndTargetsItsOwnDataWithoutReplacingDefaultEntry()
+    {
+        var id=Guid.NewGuid().ToString("N");
+        var keyPath=@"Software\DLUTDesktopTimetable\Validation\"+id;
+        var bundle=Path.Combine(Path.GetTempPath(),"Dlut Portable "+id);
+        var app=Directory.CreateDirectory(Path.Combine(bundle,"app")).FullName;
+        try
+        {
+            var executable=Path.Combine(app,"DlutTimetable.Desktop.exe");File.WriteAllBytes(executable,[]);
+            var data=Path.Combine(bundle,"data");
+            Assert.False(StartupRegistration.IsPortableDataDirectory(executable,data));
+            File.WriteAllBytes(Path.Combine(bundle,"Timetable.exe"),[]);
+            Assert.True(StartupRegistration.IsPortableDataDirectory(executable,data));
+            Assert.False(StartupRegistration.IsPortableDataDirectory(executable,Path.Combine(bundle,"fixture")));
+            var command=StartupRegistration.CommandFor(executable,data);
+            Assert.Equal($"\"{executable}\" --background --data-directory \"{data}\"",command);
+            var ordinary=new StartupRegistration(keyPath);
+            ordinary.Write("existing installation");
+            var portable=new StartupRegistration(keyPath,StartupRegistration.PortableValueName(data));
+            var saved=new List<bool>();
+            var manager=new StartupManager(portable,command,false,false,desired=>{saved.Add(desired);return Task.CompletedTask;});
+            await manager.InitializeAsync(false);
+            Assert.Null(portable.Read());Assert.Empty(saved);Assert.False(manager.State.Desired);
+            await manager.ApplyAsync(true);
+            Assert.Equal(command,portable.Read());
+            await manager.ApplyAsync(false);
+            Assert.Null(portable.Read());Assert.Equal([true,false],saved);
+            Assert.Equal("existing installation",ordinary.Read());
+        }
+        finally {Registry.CurrentUser.DeleteSubKeyTree(keyPath,throwOnMissingSubKey:false);Directory.Delete(bundle,recursive:true);}
+    }
+    [Fact]
     public void StartupCommandQuotesVerifiedExecutableAndRejectsInjectionAndExcessLength()
     {
         var folder=Path.Combine(Path.GetTempPath(),"Dlut startup "+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);

@@ -58,6 +58,7 @@ public sealed class TextProtectionTests
     [InlineData(true,1)] [InlineData(true,.88)] [InlineData(true,.65)] [InlineData(true,.55)]
     public void ActualButtonsKeepProtectedInkWhenPressedOrPinned(bool dark,double opacity)=>Sta(()=>
     {
+        Color? unpinned=null;
         for(var index=0;index<4;index++)for(var state=0;state<3;state++)
         {
             ButtonBase button=index==3?new NativePinButton():new NativeCommandButton();
@@ -75,6 +76,17 @@ public sealed class TextProtectionTests
                 var pixels=new byte[80*68*4];bitmap.CopyPixels(pixels,80*4,0);return pixels;
             }
             var complete=Capture();button.Foreground=Brushes.Transparent;var background=Capture();
+            if(index==3 && opacity>=.88)
+            {
+                var plate=Over(background,20*80+28,dark?Colors.Black:Colors.White);
+                if(state==0)unpinned=plate;
+                else if(state==2)
+                {
+                    Assert.True(plate.B-plate.R>unpinned!.Value.B-unpinned.Value.R+22,
+                        "The fixed Pin needs blue fill inside its border.");
+                    AssertLocalFill(background,20*80+28,opacity);
+                }
+            }
             button.Opacity=1;button.Foreground=Brushes.White;button.Background=Brushes.Transparent;
             var mask=Capture();var cores=0;
             // Exclude button borders, including checked/pressed border triggers.
@@ -101,10 +113,24 @@ public sealed class TextProtectionTests
         var view=new TimetableView(new FixtureClock());view.SetDataset(ValidatedDataset.Create(data),1);
         view.SetLiveBackdrop(true,dark);view.SetForegroundTransparency(transparency);
         view.Measure(new(780,468));view.Arrange(new(0,0,780,468));view.UpdateLayout();
-        var layer=(DrawingVisual)typeof(TimetableView).GetField("foreground",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(view)!;
-        var complete=Render(layer.Drawing,1-transparency);
-        var background=Render(Filter(layer.Drawing,false),1-transparency);
-        var mask=Render(Filter(layer.Drawing,true),1);
+        Drawing Layer(string name)=>((DrawingVisual)typeof(TimetableView).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(view)!).Drawing;
+        var drawing=new DrawingGroup {Children=
+        {
+            new DrawingGroup {Opacity=1-transparency,Children={Layer("foreground")}},
+            Layer("highlights")
+        }};
+        var complete=Render(drawing,1);
+        var background=Render(Filter(drawing,false),1);
+        var mask=Render(Filter(drawing,true),1);
+        if(transparency<=.12)
+        {
+            var backdrop=dark?Colors.Black:Colors.White;
+            var highlight=Over(background,20*780+208,backdrop);
+            var navigation=Over(background,20*780+315,backdrop);
+            Assert.True(highlight.B-highlight.R>navigation.B-navigation.R+22,
+                "Today needs blue fill inside its border.");
+            Assert.Equal(Color.FromRgb(77,140,202),highlight);
+        }
         var cores=Enumerable.Range(0,780*468).Where(i=>mask[i*4+3]>=254).ToArray();
         Assert.True(cores.Length>100,"Exercise actual header, weekdays, periods and course glyphs");
         foreach(var backdrop in new[]{Colors.Black,Colors.White,Color.FromRgb(127,127,127),Colors.Magenta,Colors.Cyan})
@@ -128,7 +154,7 @@ public sealed class TextProtectionTests
     {
         if(drawing is GlyphRunDrawing glyph)return mask?new GlyphRunDrawing(Brushes.White,glyph.GlyphRun):new DrawingGroup();
         if(drawing is not DrawingGroup group)return mask?new DrawingGroup():drawing;
-        var copy=group.Clone();copy.Children.Clear();
+        var copy=group.Clone();copy.Children.Clear();if(mask)copy.Opacity=1;
         foreach(var child in group.Children)copy.Children.Add(Filter(child,mask));return copy;
     }
     private static byte[] Render(Drawing drawing,double opacity)
@@ -136,6 +162,12 @@ public sealed class TextProtectionTests
         var visual=new DrawingVisual{Opacity=opacity};using(var dc=visual.RenderOpen())dc.DrawDrawing(drawing);
         var bitmap=new RenderTargetBitmap(780,468,96,96,PixelFormats.Pbgra32);bitmap.Render(visual);
         var bytes=new byte[780*468*4];bitmap.CopyPixels(bytes,780*4,0);return bytes;
+    }
+    private static void AssertLocalFill(byte[] pixels,int i,double opacity)
+    {
+        var overWhite=Over(pixels,i,Colors.White);
+        var overBlack=Over(pixels,i,Colors.Black);
+        Assert.InRange(overWhite.R-overBlack.R,0,Math.Ceiling((1-opacity)*255)+2);
     }
     private static Color Over(byte[] pixels,int i,Color backdrop)
     {

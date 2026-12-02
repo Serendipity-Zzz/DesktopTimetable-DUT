@@ -122,10 +122,17 @@ try {
   NoLinks $shortcuts
   $shell=New-Object -ComObject WScript.Shell
   try{
-   foreach($name in @('大工课表.lnk','安装与版本恢复.lnk','卸载大工课表.lnk')){
-    $path=Child $shortcuts $name
+   $shortcutPaths=@('大工课表.lnk','安装与版本恢复.lnk','卸载大工课表.lnk')|ForEach-Object {Child $shortcuts $_}
+   foreach($path in $shortcutPaths){
     if(Test-Path -LiteralPath $path){$shortcut=$shell.CreateShortcut($path);try{if($executables -contains $shortcut.TargetPath){Remove-Item -LiteralPath $path -Force}}finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut)}}
    }
+   try{
+    $desktop=[Environment]::GetFolderPath('DesktopDirectory')
+    if($desktop){
+     $path=Child $desktop '大工课表.lnk'
+     if(Test-Path -LiteralPath $path){$shortcut=$shell.CreateShortcut($path);try{if($executables -contains $shortcut.TargetPath){Remove-Item -LiteralPath $path -Force}}finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut)}}
+    }
+   }catch{$warnings.Add('无法清理桌面快捷方式。')}
   }finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)}
   RemoveEmpty $shortcuts
   $uninstallPath='Software\Microsoft\Windows\CurrentVersion\Uninstall\DLUTDesktopTimetable'

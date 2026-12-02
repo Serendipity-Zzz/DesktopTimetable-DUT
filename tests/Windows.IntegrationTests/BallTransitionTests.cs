@@ -100,9 +100,10 @@ public sealed class BallTransitionTests
         finally{surface.Stop();surface.Layer.Close();}
     });
     [Fact]
-    public void TodayBadgeIsExcludedFromNativeDragHandleAtSupportedScales()=>Sta(()=>
+    public void EmptyHeaderExtendsNativeDragHandleToCommandButtonsAtSupportedScales()=>Sta(()=>
     {
-        var layer=new DesktopLayer("今日按钮命中验证",new System.Windows.Controls.Border()){DragEnabled=true};
+        var view=new TimetableView();
+        var layer=new DesktopLayer("顶部拖动区域验证",view){DragEnabled=true,CanStartDrag=view.CanDragHeader};
         var captures=0;layer.CaptureChanged+=value=>{if(value)captures++;};
         try
         {
@@ -112,11 +113,12 @@ public sealed class BallTransitionTests
             {
                 layer.ContentScale=scale;
                 nint Point(double x)=>(nint)(((int)(18*dpi*scale)<<16)|(int)(x*dpi*scale));
-                var before=captures;
-                SendMessage(layer.Handle,0x201,1,Point(240));SendMessage(layer.Handle,0x202,0,Point(240));
-                Assert.Equal(before,captures);
-                SendMessage(layer.Handle,0x201,1,Point(400));SendMessage(layer.Handle,0x202,0,Point(400));
-                Assert.Equal(before+1,captures);
+                foreach(var (x,canDrag) in new[]{(240,false),(400,true),(560,true),(640,true),(668,false)})
+                {
+                    var before=captures;
+                    SendMessage(layer.Handle,0x201,1,Point(x));SendMessage(layer.Handle,0x202,0,Point(x));
+                    Assert.Equal(before+(canDrag?1:0),captures);
+                }
             }
         }
         finally{layer.Close();}

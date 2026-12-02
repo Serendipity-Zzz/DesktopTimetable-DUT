@@ -1,7 +1,9 @@
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shell;
@@ -63,19 +65,15 @@ public static class WindowFrame
         WindowChrome.SetIsHitTestVisibleInChrome(title,true);
         var chromeButtons=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Stretch};
         Grid.SetColumn(chromeButtons,1);titleBar.Children.Add(chromeButtons);
-        chromeButtons.Children.Add(Button("—","最小化",(_,_)=>SystemCommands.MinimizeWindow(window)));
-        chromeButtons.Children.Add(Button("□","最大化或还原",(_,_)=>
-        {
-            if(window.WindowState==WindowState.Maximized)SystemCommands.RestoreWindow(window);
-            else SystemCommands.MaximizeWindow(window);
-        }));
-        chromeButtons.Children.Add(Button("×","关闭",(_,_)=>SystemCommands.CloseWindow(window),close:true));
+        chromeButtons.Children.Add(Button("M3.5,8 H12.5","最小化",(_,_)=>SystemCommands.MinimizeWindow(window)));
+        var canMaximize=window.ResizeMode is ResizeMode.CanResize or ResizeMode.CanResizeWithGrip;
+        if(canMaximize)chromeButtons.Children.Add(Button("M4,4 H12 V12 H4 Z","最大化或还原",(_,_)=>ToggleMaximized()));
+        chromeButtons.Children.Add(Button("M3.5,3.5 L12.5,12.5 M12.5,3.5 L3.5,12.5","关闭",(_,_)=>SystemCommands.CloseWindow(window),close:true));
         titleBar.MouseLeftButtonDown+=(_,e)=>
         {
             if(e.ClickCount==2)
             {
-                if(window.WindowState==WindowState.Maximized)SystemCommands.RestoreWindow(window);
-                else SystemCommands.MaximizeWindow(window);
+                if(canMaximize)ToggleMaximized();
             }
             else if(e.ButtonState==System.Windows.Input.MouseButtonState.Pressed)window.DragMove();
         };
@@ -84,16 +82,45 @@ public static class WindowFrame
         border.Child=contentGrid;root.Children.Add(border);
         window.Content=root;
 
+        void ToggleMaximized()
+        {
+            if(window.WindowState==WindowState.Maximized)SystemCommands.RestoreWindow(window);
+            else SystemCommands.MaximizeWindow(window);
+        }
+
         Button Button(string glyph,string help,RoutedEventHandler click,bool close=false)
         {
-            var button=new Button{Content=glyph,Width=44,Padding=new(0),BorderThickness=new(0),Background=Brushes.Transparent,
-                Foreground=new SolidColorBrush(close?Color.FromRgb(78,61,67):Color.FromRgb(55,69,88)),FontFamily=new("Segoe UI"),FontSize=14,
-                ToolTip=help,Focusable=false};
+            var icon=new System.Windows.Shapes.Path
+            {
+                Width=16,Height=16,Data=Geometry.Parse(glyph),Stretch=Stretch.None,IsHitTestVisible=false,
+                Stroke=new SolidColorBrush(close?Color.FromRgb(78,61,67):Color.FromRgb(55,69,88)),StrokeThickness=1.4,
+                StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,StrokeLineJoin=PenLineJoin.Round
+            };
+            var button=new Button{Content=icon,Width=44,Padding=new(0),BorderThickness=new(0),Background=Brushes.Transparent,
+                Template=captionButtonTemplate??=CreateCaptionButtonTemplate(),ToolTip=help,Focusable=false};
+            AutomationProperties.SetName(button,help);
             WindowChrome.SetIsHitTestVisibleInChrome(button,true);
             button.Click+=click;
             button.MouseEnter+=(_,_)=>button.Background=new SolidColorBrush(Color.FromArgb(close?(byte)225:(byte)38,close?(byte)215:(byte)90,close?(byte)72:(byte)130,close?(byte)78:(byte)176));
             button.MouseLeave+=(_,_)=>button.Background=Brushes.Transparent;
             return button;
         }
+    }
+    [ThreadStatic] private static ControlTemplate? captionButtonTemplate;
+
+    private static ControlTemplate CreateCaptionButtonTemplate()
+    {
+        // The settings page has its own button style. Caption symbols need a
+        // dedicated presenter to stay centered in every window that uses the frame.
+        var body=new FrameworkElementFactory(typeof(Border));
+        body.SetValue(Border.CornerRadiusProperty,new CornerRadius(5));
+        body.SetBinding(Border.BackgroundProperty,new Binding(nameof(Control.Background)){RelativeSource=new(RelativeSourceMode.TemplatedParent)});
+        var icon=new FrameworkElementFactory(typeof(ContentPresenter));
+        icon.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
+        icon.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+        body.AppendChild(icon);
+        var template=new ControlTemplate(typeof(Button)){VisualTree=body};
+        template.Seal();
+        return template;
     }
 }

@@ -18,6 +18,7 @@ internal sealed class InstallerWindow : Window
     private readonly bool integrated;
     private readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap,Margin=new(0,18,0,12)};
     private readonly TextBox source=new(){MinHeight=32,Padding=new(7)};
+    private readonly CheckBox desktopShortcut=new(){Content="创建桌面快捷方式",Margin=new(0,16,0,0)};
     private readonly Button install=new(){Content="安装 / 更新 / 修复",MinWidth=140,Padding=new(12,8,12,8)};
     private readonly Button rollback=new(){Content="恢复上一版本",MinWidth=110,Padding=new(12,8,12,8),Margin=new(8,0,0,0),IsEnabled=false};
     private readonly Button launch=new(){Content="打开课表",MinWidth=100,Padding=new(12,8,12,8),Margin=new(8,0,0,0),IsEnabled=false};
@@ -55,6 +56,7 @@ internal sealed class InstallerWindow : Window
         DockPanel.SetDock(browse,Dock.Right);row.Children.Add(browse);row.Children.Add(source);panel.Children.Add(row);
         source.Text=PathOption(args,"--migrate-from")??"";
         browse.Click+=(_,_)=>{var dialog=new Microsoft.Win32.OpenFolderDialog{Title="选择已有课表数据目录"};if(dialog.ShowDialog(this)==true)source.Text=dialog.FolderName;};
+        if(integrated)panel.Children.Add(desktopShortcut);
         panel.Children.Add(status);var actions=new StackPanel{Orientation=Orientation.Horizontal};actions.Children.Add(install);actions.Children.Add(rollback);actions.Children.Add(launch);panel.Children.Add(actions);
         AutomationProperties.SetAutomationId(uninstall,"InstallUninstall");panel.Children.Add(uninstall);
         Content=new ScrollViewer{Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
@@ -86,7 +88,7 @@ internal sealed class InstallerWindow : Window
     private async Task RunAsync(bool restore)
     {
         if(busy||package is null)return;
-        busy=true;install.IsEnabled=rollback.IsEnabled=launch.IsEnabled=source.IsEnabled=uninstall.IsEnabled=false;
+        busy=true;install.IsEnabled=rollback.IsEnabled=launch.IsEnabled=source.IsEnabled=uninstall.IsEnabled=desktopShortcut.IsEnabled=false;
         try
         {
             var selected=package;
@@ -109,7 +111,13 @@ internal sealed class InstallerWindow : Window
             var warning="";
             if(integrated)
             {
-                try{InstallShortcuts.Create(executable);new InstalledApplicationRegistration().Register(executable,installDirectory,dataDirectory,selected.Manifest.Version);}
+                try
+                {
+                    InstallShortcuts.Create(executable);
+                    new InstalledApplicationRegistration().Register(executable,installDirectory,dataDirectory,selected.Manifest.Version);
+                    InstallShortcuts.UpdateDesktopShortcut(executable,Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                        desktopShortcut.IsChecked==true);
+                }
                 catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Security.SecurityException or System.Runtime.InteropServices.COMException)
                 {warning="\n系统入口未完整登记，可直接打开程序目录中的 EXE。";}
             }
@@ -118,7 +126,7 @@ internal sealed class InstallerWindow : Window
         }
         catch(Exception)
         {await FailureAsync(DiagnosticCode.InstallationFailed,"安装未完成，请检查目录、迁移数据是否冲突及权限；已有课表保留。");}
-        finally {busy=false;install.IsEnabled=source.IsEnabled=true;}
+        finally {busy=false;install.IsEnabled=source.IsEnabled=desktopShortcut.IsEnabled=true;}
     }
     private async Task FailureAsync(DiagnosticCode code,string message)
     {
@@ -154,23 +162,71 @@ internal static class InstallShortcuts
     public static void Create(string executable)
     {
         var directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),"大工课表");Directory.CreateDirectory(directory);
-        var type=Type.GetTypeFromProgID("WScript.Shell")??throw new IOException("系统缺少快捷方式组件。");
-        dynamic shell=Activator.CreateInstance(type)!;
+        dynamic shell=CreateShell();
         try
         {
             foreach(var (name,args) in new[]{("大工课表.lnk",""),("安装与版本恢复.lnk","--install"),("卸载大工课表.lnk","--uninstall")})
             {
-                var temp=Path.Combine(directory,".dlut-"+Guid.NewGuid().ToString("N")+".lnk");
-                try
-                {
-                    dynamic shortcut=shell.CreateShortcut(temp);
-                    try {shortcut.TargetPath=executable;shortcut.Arguments=args;shortcut.WorkingDirectory=Path.GetDirectoryName(executable);shortcut.Description="大工课表";shortcut.Save();}
-                    finally {System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);}
-                    File.Move(temp,Path.Combine(directory,name),true);
-                }
-                finally{if(File.Exists(temp))File.Delete(temp);}
+                WriteShortcut(shell,Path.Combine(directory,name),executable,args,overwrite:true);
             }
         }
         finally{System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);}
+    }
+
+    internal static void UpdateDesktopShortcut(string executable,string directory,bool create)
+    {
+        if(string.IsNullOrEmpty(directory))throw new IOException("无法找到桌面目录。");
+        var destination=InstallationPaths.Child(directory,"大工课表.lnk");
+        var exists=File.Exists(destination);
+        if(!exists&&!create)return;
+
+        dynamic shell=CreateShell();
+        try
+        {
+            if(exists)
+            {
+                dynamic shortcut=shell.CreateShortcut(destination);
+                string target;
+                try {target=shortcut.TargetPath;}
+                finally {System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);}
+                var versions=Path.GetDirectoryName(Path.GetDirectoryName(executable))!;
+                if(!Path.IsPathFullyQualified(target)||
+                    !string.Equals(Path.GetFileName(target),Path.GetFileName(executable),StringComparison.OrdinalIgnoreCase)||
+                    Path.GetDirectoryName(Path.GetDirectoryName(target)) is not {} targetVersions||
+                    !InstallationPaths.Same(targetVersions,versions))
+                {
+                    if(create)throw new IOException("桌面上已有同名快捷方式。");
+                    return;
+                }
+            }
+            WriteShortcut(shell,destination,executable,"",exists);
+        }
+        finally {System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);}
+    }
+
+    private static object CreateShell()
+    {
+        var type=Type.GetTypeFromProgID("WScript.Shell")??throw new IOException("系统缺少快捷方式组件。");
+        return Activator.CreateInstance(type)!;
+    }
+
+    private static void WriteShortcut(dynamic shell,string destination,string executable,string arguments,bool overwrite)
+    {
+        var temp=Path.Combine(Path.GetDirectoryName(destination)!,".dlut-"+Guid.NewGuid().ToString("N")+".lnk");
+        try
+        {
+            dynamic shortcut=shell.CreateShortcut(temp);
+            try
+            {
+                shortcut.TargetPath=executable;
+                shortcut.Arguments=arguments;
+                shortcut.WorkingDirectory=Path.GetDirectoryName(executable);
+                shortcut.Description="大工课表";
+                shortcut.Save();
+            }
+            finally {System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);}
+            File.Move(temp,destination,overwrite);
+        }
+        finally {if(File.Exists(temp))File.Delete(temp);}
     }
 }

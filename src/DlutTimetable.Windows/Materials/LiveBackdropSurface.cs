@@ -10,6 +10,7 @@ namespace DlutTimetable.Windows.Materials;
 /// <summary>One compositor-owned live background. Never reads a wallpaper file or captures the screen.</summary>
 internal sealed class LiveBackdropSurface : IDisposable
 {
+    private static readonly WindowSubclass skipNativePaint=SkipNativePaint;
     [ThreadStatic]private static object? dispatcherQueue;
     private Compositor? compositor;
     private DesktopWindowTarget? target;
@@ -85,6 +86,8 @@ internal sealed class LiveBackdropSurface : IDisposable
             // WPF's AllowsTransparency HWND cannot also own this DesktopWindowTarget.
             Handle=CreateWindowEx(0x080800A0,"STATIC","大工课表 · 实时毛玻璃",unchecked((int)0x80000000),0,0,1,1,0,0,0,0);
             if(Handle==0)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            if(!SetWindowSubclass(Handle,skipNativePaint,1,0))
+                throw new InvalidOperationException("Unable to disable native painting on the backdrop host.");
             if(!SetLayeredWindowAttributes(Handle,0,255,2))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             var enabled=1;
             Marshal.ThrowExceptionForHR(DwmSetWindowAttribute(Handle,17,ref enabled,4));
@@ -131,6 +134,25 @@ internal sealed class LiveBackdropSurface : IDisposable
         if(Handle!=0){DestroyWindow(Handle);Handle=0;}
     }
     [StructLayout(LayoutKind.Sequential)]private record struct QueueOptions(int Size,int ThreadType,int ApartmentType);
+    private delegate nint WindowSubclass(nint hwnd,uint message,nint wParam,nint lParam,nuint id,nuint data);
+    private static nint SkipNativePaint(nint hwnd,uint message,nint wParam,nint lParam,nuint id,nuint data)
+    {
+        // During a clip change the compositor may uncover part of the HWND.
+        // Its STATIC class must never paint a caption or a background into that area.
+        switch(message)
+        {
+            case 0x000F: ValidateRect(hwnd,0);return 0; // WM_PAINT
+            case 0x0014: return 1; // WM_ERASEBKGND
+            case 0x0317: // WM_PRINT
+            case 0x0318: return 0; // WM_PRINTCLIENT
+            case 0x0082: RemoveWindowSubclass(hwnd,skipNativePaint,id);break; // WM_NCDESTROY
+        }
+        return DefSubclassProc(hwnd,message,wParam,lParam);
+    }
+    [DllImport("comctl32.dll")]private static extern bool SetWindowSubclass(nint hwnd,WindowSubclass procedure,nuint id,nuint data);
+    [DllImport("comctl32.dll")]private static extern bool RemoveWindowSubclass(nint hwnd,WindowSubclass procedure,nuint id);
+    [DllImport("comctl32.dll")]private static extern nint DefSubclassProc(nint hwnd,uint message,nint wParam,nint lParam);
+    [DllImport("user32.dll")]private static extern bool ValidateRect(nint hwnd,nint rect);
     [DllImport("coremessaging.dll")]private static extern int CreateDispatcherQueueController(QueueOptions options,[MarshalAs(UnmanagedType.IUnknown)]out object controller);
     [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)]private static extern nint CreateWindowEx(int exStyle,string className,string title,int style,int x,int y,int width,int height,nint parent,nint menu,nint instance,nint parameter);
     [DllImport("user32.dll",SetLastError=true)]private static extern bool SetLayeredWindowAttributes(nint hwnd,uint key,byte alpha,uint flags);

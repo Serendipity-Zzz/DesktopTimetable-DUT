@@ -27,6 +27,7 @@ internal sealed class NativePinButton : ToggleButton,INativeCommandInput
 
 internal static class CommandChrome
 {
+    private static readonly Brush pinnedFill=Frozen(Color.FromRgb(121,179,229));
     [ThreadStatic] private static TextProtectionSolver? protection;
     public static void Attach(ButtonBase button,int index)
     {
@@ -43,9 +44,11 @@ internal static class CommandChrome
         plate.AppendChild(content);
         var template=new ControlTemplate(button.GetType()){VisualTree=plate};
         AddTrigger(UIElement.IsMouseOverProperty,Color.FromArgb(150,115,164,236));
-        if(button is ToggleButton)
+        if(button is ToggleButton pin)
         {
             AddTrigger(ToggleButton.IsCheckedProperty,Color.FromArgb(245,77,144,248),emphasized:true);
+            pin.Checked+=(_,_)=>Refresh(pin);
+            pin.Unchecked+=(_,_)=>Refresh(pin);
         }
         AddTrigger(ButtonBase.IsPressedProperty,Color.FromArgb(255,57,123,209),emphasized:true);
         button.Template=template;
@@ -59,15 +62,33 @@ internal static class CommandChrome
             template.Triggers.Add(trigger);
         }
     }
+    private static readonly DependencyProperty inkProperty=DependencyProperty.RegisterAttached(
+        "CommandInk",typeof(Color),typeof(CommandChrome),new PropertyMetadata(GlassAppearance.DarkInk));
+    private static readonly DependencyProperty opacityProperty=DependencyProperty.RegisterAttached(
+        "CommandOpacity",typeof(double),typeof(CommandChrome),new PropertyMetadata(0.88));
     public static void Update(ButtonBase button,Brush foreground,double opacity=0.88)
     {
-        var lightInk=foreground is SolidColorBrush ink && TextContrast.Luminance(ink.Color)>0.5;
         var color=foreground is SolidColorBrush source?source.Color:GlassAppearance.DarkInk;
-        var guard=(protection??=new()).Solve(color,opacity);
-        button.Foreground=Frozen(guard.Ink);
-        button.Opacity=opacity;
-        button.Background=Frozen(Color.FromArgb((byte)Math.Round(guard.Opacity*255),guard.Veil.R,guard.Veil.G,guard.Veil.B));
+        button.SetValue(inkProperty,color);
+        button.SetValue(opacityProperty,opacity);
+        Refresh(button);
+    }
+    private static void Refresh(ButtonBase button)
+    {
+        var color=(Color)button.GetValue(inkProperty);
+        var lightInk=TextContrast.Luminance(color)>0.5;
         button.BorderBrush=Frozen(lightInk?Color.FromArgb(36,255,255,255):Color.FromArgb(20,0,0,0));
+        if(button is ToggleButton{IsChecked:true})
+        {
+            button.Opacity=1;
+            button.Foreground=SystemParameters.HighContrast?SystemColors.HighlightTextBrush:Brushes.Black;
+            button.Background=SystemParameters.HighContrast?SystemColors.HighlightBrush:pinnedFill;
+            return;
+        }
+        button.Opacity=(double)button.GetValue(opacityProperty);
+        var guard=(protection??=new()).Solve(color,button.Opacity);
+        button.Foreground=Frozen(guard.Ink);
+        button.Background=Frozen(Color.FromArgb((byte)Math.Round(guard.Opacity*255),guard.Veil.R,guard.Veil.G,guard.Veil.B));
     }
     private static Brush Frozen(Color color){var brush=new SolidColorBrush(color);brush.Freeze();return brush;}
 }

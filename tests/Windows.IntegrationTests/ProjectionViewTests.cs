@@ -34,6 +34,19 @@ public sealed class ProjectionViewTests
     }
     private static CurrentDataset Source()=>DatasetJson.Parse(File.ReadAllBytes(Path.Combine(Root(),"fixtures/dlut/synthetic-term.json"))).Value;
     [Fact]
+    public void HeaderDragUsesEmptyPaginationSpaceButPreservesVisiblePageButtons()=>Sta(()=>
+    {
+        var view=new TimetableView();
+        Assert.True(view.CanDragHeader(new(550,18)));
+        Assert.True(view.CanDragHeader(new(615,18)));
+        view.SetDataset(ValidatedDataset.Create(Source()));
+        Assert.False(view.CanDragHeader(new(550,18)));
+        Assert.False(view.CanDragHeader(new(615,18)));
+        Assert.True(view.CanDragHeader(new(520,18)));
+        Assert.True(view.CanDragHeader(new(640,18)));
+        Assert.False(view.CanDragHeader(new(640,44)));
+    });
+    [Fact]
     public void StartupUsesCurrentShanghaiWeekAndManualBrowsingLastsUntilNextWeek()=>Sta(()=>
     {
         var clock=new Clock(new(2026,9,6,15,59,0,TimeSpan.Zero));

@@ -24,6 +24,7 @@ internal sealed class SettingsWindow : Window
         System.Windows.Automation.AutomationProperties.SetAutomationId(status,"SettingsStatus");
         SettingsChrome.Apply(this);
         Title = "大工课表 · 设置"; Width = 660; Height = 510; MinWidth = 580; MinHeight = 400;
+        ResizeMode=ResizeMode.CanMinimize;
         FontSize = 13;
         var root = new DockPanel { Margin = new(22) }; Content = root;
         var heading = new TextBlock { Text = "课表设置", FontSize = 23, FontWeight = FontWeights.Medium, Margin = new(0, 0, 0, 18) };
@@ -142,7 +143,15 @@ internal sealed class SettingsWindow : Window
         { UpdateTransparencyLabels();previewTimer.Stop();previewTimer.Start(); }
         backgroundTransparency.ValueChanged+=PreviewTransparency;foregroundTransparency.ValueChanged+=PreviewTransparency;
         flushMaterialPreview=()=>{if(previewTimer.IsEnabled){previewTimer.Stop();ApplyMaterial();}};
-        materialKind.SelectionChanged += (_,_) => ApplyMaterial(); dark.Checked += (_,_) => ApplyMaterial(); dark.Unchecked += (_,_) => ApplyMaterial();
+        materialKind.SelectionChanged += (_,_) => ApplyMaterial();
+        dark.Checked += (_,_) =>
+        {
+            backgroundTransparency.Value=40;
+            foregroundTransparency.Value=10;
+            previewTimer.Stop();
+            ApplyMaterial();
+        };
+        dark.Unchecked += (_,_) => ApplyMaterial();
         displacement.ValueChanged += (_,_) => {previewTimer.Stop();previewTimer.Start();};
         dispersion.ValueChanged+=(_,_)=>{previewTimer.Stop();previewTimer.Start();};
         lightAngle.ValueChanged+=(_,_)=>{previewTimer.Stop();previewTimer.Start();};
@@ -243,7 +252,7 @@ internal sealed class SettingsWindow : Window
             build(panel);
             item.Content=new ScrollViewer
             {
-                Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Visible,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+                Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
                 CanContentScroll=false,PanningMode=PanningMode.VerticalOnly
             };
         };

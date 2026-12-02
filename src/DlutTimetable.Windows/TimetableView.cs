@@ -13,7 +13,7 @@ namespace DlutTimetable.Windows;
 public sealed class TimetableView : FrameworkElement
 {
     private readonly VisualCollection layers;
-    private readonly DrawingVisual background = new(), foreground = new();
+    private readonly DrawingVisual background = new(), foreground = new(), highlights = new();
     private MaterialFrame? material;
     private bool backgroundDrawn;
     private bool liveBackdrop,liveDark;
@@ -59,6 +59,12 @@ public sealed class TimetableView : FrameworkElement
     private DateTimeOffset projectionInstant;
     private int currentTeachingWeek;
     internal static readonly Rect TodayButtonBounds = new(190, 8, 108, 22);
+    private static readonly Brush todayHighlightFill=Frozen("#4D8CCA");
+    internal const double FirstCommandLeft=650;
+    private const double PageNavigationLeft=530, PageNavigationSplit=570, PageNavigationRight=630;
+    internal bool CanDragHeader(Point point)=>point.Y is >=0 and <36
+        && point.X>TodayButtonBounds.Right && point.X<FirstCommandLeft
+        && (Pages<=1 || point.X<=PageNavigationLeft || point.X>=PageNavigationRight);
     private WeekProjection? weekProjection;
     private TodayProjection? todayProjection;
     private bool interactive;
@@ -76,7 +82,7 @@ public sealed class TimetableView : FrameworkElement
     {
         ArgumentNullException.ThrowIfNull(clock);this.clock=clock;projectionInstant=clock.GetUtcNow();
         Width = 780; Height = 468; Focusable = false;
-        layers = new(this) { background, foreground };
+        layers = new(this) { background, foreground, highlights };
         foreground.Opacity=ForegroundOpacity;
     }
     public void SetMaterialViewport(DipRect value) { if (viewport == value) return; viewport = value; DrawBackground(); }
@@ -240,8 +246,8 @@ public sealed class TimetableView : FrameworkElement
             if (point.X < 24) SetWeek(Week - 1);
             else if (point.X is > 170 and < 190) SetWeek(Week + 1);
             else if (TodayButtonBounds.Contains(point)) ReturnToCurrentWeek();
-            else if (point.X is > 530 and < 570) ChangePage(-1);
-            else if (point.X is >= 570 and < 630) ChangePage(1);
+            else if (Pages>1 && point.X is > PageNavigationLeft and < PageNavigationSplit) ChangePage(-1);
+            else if (Pages>1 && point.X is >= PageNavigationSplit and < PageNavigationRight) ChangePage(1);
         }
         else
         {
@@ -327,17 +333,14 @@ public sealed class TimetableView : FrameworkElement
             dc.DrawRoundedRectangle(SystemColors.HighlightBrush,null,bounds,radius,radius);
             return SystemColors.HighlightTextBrush;
         }
-        var accent=Color.FromRgb(57,123,209);
-        const double tint=.18;
-        var guard=textProtection.Solve(((SolidColorBrush)surfaceInk).Color,ForegroundOpacity,surfacePaint.Over(accent,tint));
-        dc.DrawRoundedRectangle(Brush(accent,tint),null,bounds,radius,radius);
-        dc.DrawRoundedRectangle(Brush(guard.Veil,guard.Opacity),new Pen(Brush(accent),1),bounds,radius,radius);
-        return Brush(guard.Ink);
+        dc.DrawRoundedRectangle(todayHighlightFill,null,bounds,radius,radius);
+        return Brushes.Black;
     }
     protected override void OnRender(DrawingContext ignored)
     {
         RenderCount++;
         using var dc = foreground.RenderOpen();
+        using var highlight = highlights.RenderOpen();
         if(!backgroundDrawn)DrawBackground();
         hitAreas.Clear(); conflictAreas.Clear();
         dc.DrawRoundedRectangle(null, new Pen(highContrast?Brush(fallbackInk):Brush(Color.FromRgb(155,183,216),0.72), 0.8), new(0.5, 0.5, 779, 467), 18, 18);
@@ -350,8 +353,8 @@ public sealed class TimetableView : FrameworkElement
         Text(dc, d is null ? "大工课表" : $"第 {Week} 周", 30, 10, 65, 13, bold: true);
         Text(dc, dates is null ? "等待导入" : $"{dates[0]:MM.dd}—{dates[6]:MM.dd}", 100, 12, 74, 10.5);
         dc.DrawLine(navigation, new(177, 14), new(182, 18)); dc.DrawLine(navigation, new(182, 18), new(177, 22));
-        var todayInk=DrawTodayHighlight(dc,TodayButtonBounds,8);
-        Text(dc,$"今天  {today:MM.dd}",194,12,100,12,todayInk,height:14,bold:true,alignment:TextAlignment.Center);
+        var todayInk=DrawTodayHighlight(highlight,TodayButtonBounds,8);
+        Text(highlight,$"今天  {today:MM.dd}",194,12,100,12,todayInk,height:14,bold:true,alignment:TextAlignment.Center);
         if (Pages > 1)
         {
             Text(dc,$"{Page+1} / {Pages}",562,12,38,10.5);
@@ -367,9 +370,9 @@ public sealed class TimetableView : FrameworkElement
             var x = 38 + day * column;
             if (isToday)
             {
-                var ink=DrawTodayHighlight(dc,new(x+4,41,column-8,23),7);
+                var ink=DrawTodayHighlight(highlight,new(x+4,41,column-8,23),7);
                 var todayLabel=dates is null?names[day]:$"今天 · {names[day]} {dates[day].Day}";
-                Text(dc,todayLabel,x+5,46,column-10,10.5,ink,height:14,bold:true,alignment:TextAlignment.Center);
+                Text(highlight,todayLabel,x+5,46,column-10,10.5,ink,height:14,bold:true,alignment:TextAlignment.Center);
             }
             else
             {
